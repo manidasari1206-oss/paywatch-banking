@@ -7,6 +7,7 @@ import com.paywatch.banking.exception.DuplicateIdempotencyKeyException;
 import com.paywatch.banking.exception.OperationFailedException;
 import com.paywatch.banking.exception.RejectReason;
 import com.paywatch.banking.logging.TransactionEventLogger;
+import com.paywatch.banking.metrics.TransferMetrics;
 import com.paywatch.banking.repository.TransferRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,13 +29,15 @@ public class TransferService {
     private final TransferAttemptRecorder recorder;
     private final TransferRepository transfers;
     private final TransactionEventLogger txEvents;
+    private final TransferMetrics metrics;
 
     public TransferService(TransferProcessor processor, TransferAttemptRecorder recorder,
-                           TransferRepository transfers, TransactionEventLogger txEvents) {
+                           TransferRepository transfers, TransactionEventLogger txEvents, TransferMetrics metrics) {
         this.processor = processor;
         this.recorder = recorder;
         this.transfers = transfers;
         this.txEvents = txEvents;
+        this.metrics = metrics;
     }
 
     /** Transfer without an idempotency key (used by tests and internal callers). */
@@ -56,6 +59,7 @@ public class TransferService {
         txEvents.log("TRANSFER_REQUESTED", from, to, amount, "REQUESTED", null, null);
         try {
             Transfer done = processor.process(from, to, amount, request.note(), idempotencyKey, requestHash);
+            metrics.completed();
             long ms = elapsedMs(start);
             log.info("event=TRANSFER_COMPLETED transferId={} journalEntryId={} durationMs={}",
                     done.getId(), done.getJournalEntryId(), ms);
@@ -63,6 +67,7 @@ public class TransferService {
             return done;
 
         } catch (BusinessRejectionException e) {
+            metrics.rejected();
             long ms = elapsedMs(start);
             String reason = e.getReason() + ": " + e.getMessage();
             Long attemptId = saveAttempt(true, request, reason, idempotencyKey, requestHash);
@@ -80,6 +85,7 @@ public class TransferService {
                 // Not a failure: an identical request already owns the key. Our transaction rolled back.
                 throw logDuplicate(new DuplicateIdempotencyKeyException(idempotencyKey, e), from, to, amount, start);
             }
+            metrics.failed();
             long ms = elapsedMs(start);
             String reason = "INTERNAL_ERROR: " + e.getClass().getSimpleName();
             Long attemptId = saveAttempt(false, request, reason, idempotencyKey, requestHash);

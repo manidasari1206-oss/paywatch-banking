@@ -26,6 +26,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -74,6 +75,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability   // Spring Boot tests switch metric exporters off by default; /actuator/prometheus needs this
 @ExtendWith(OutputCaptureExtension.class)
 class NotificationServiceIntegrationTest {
 
@@ -236,7 +238,7 @@ class NotificationServiceIntegrationTest {
         String from = account(), to = account();
         String badPayload = "{this is not json " + UUID.randomUUID();
         UUID next = UUID.randomUUID();
-        double duplicatesBefore = duplicates();
+        double duplicatesBefore = duplicates(), deadBefore = deadLettered();
 
         // same key = same partition, so the valid message queues up right behind the bad one
         kafka.send(new ProducerRecord<>(Topics.TRANSFERS_COMPLETED, from, badPayload)).get();
@@ -248,6 +250,7 @@ class NotificationServiceIntegrationTest {
         assertThat(dead.get(0).key()).isEqualTo(from);
         assertThat(notifications.findByEvent(next)).hasSize(2);
         assertThat(duplicates()).isEqualTo(duplicatesBefore);
+        assertThat(deadLettered() - deadBefore).isEqualTo(1);   // dead.lettered.events moved by exactly one
         awaitNoLag();   // the bad message's offset was committed too, so it is not read again after a restart
     }
 
@@ -278,6 +281,7 @@ class NotificationServiceIntegrationTest {
     @Test
     void fiveEventsInOneMinuteGiveThreeSentAndTwoSuppressedAndOtherAccountsAreUnaffected() throws Exception {
         pinToMinute();
+        double sentBefore = sent(), suppressedBefore = suppressed();
         String busy = account(), other = account();
         List<UUID> events = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
@@ -301,6 +305,11 @@ class NotificationServiceIntegrationTest {
         assertThat(events).allSatisfy(id -> assertThat(creditOf(id).status()).isEqualTo(NotificationStatus.SENT));
         assertThat(statusesViaApi(busy, "SUPPRESSED")).hasSize(2);
         assertThat(statusesViaApi(busy, "SENT")).hasSize(3);
+        // the notifications counter agrees: 6 events x 2 alerts = 12, of which 2 were suppressed. Counted just after the commit.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            assertThat(suppressed() - suppressedBefore).isEqualTo(2);
+            assertThat(sent() - sentBefore).isEqualTo(10);
+        });
     }
 
     // (c)
@@ -327,9 +336,23 @@ class NotificationServiceIntegrationTest {
 
     // (d)
     @Test
+    void prometheusEndpointServesTheMetricsWithTheApplicationTagIncludingConsumerLag() throws Exception {
+        String text = mvc.perform(get("/actuator/prometheus")).andReturn().getResponse().getContentAsString();
+
+        assertThat(text).contains("notifications_total{application=\"notification-service\",status=\"SENT\"}");
+        assertThat(text).contains("notifications_total{application=\"notification-service\",status=\"SUPPRESSED\"}");
+        assertThat(text).contains("dead_lettered_events_total{application=\"notification-service\"}");
+        assertThat(text).contains("ratelimit_redis_unavailable_total{application=\"notification-service\"}");
+        // Spring Kafka's built-in consumer metrics: this is what the dashboard's lag panel reads
+        assertThat(text).contains("kafka_consumer_fetch_manager_records_lag_max{application=\"notification-service\"");
+        assertThat(text).contains("hikaricp_connections_active{application=\"notification-service\"");
+    }
+
+    @Test
     void whenRedisIsDownAlertsAreSentAndAWarningIsLogged(CapturedOutput output) throws Exception {
         String from = account(), to = account();
         UUID eventId = UUID.randomUUID();
+        double unavailableBefore = redisUnavailable();
         var docker = DockerClientFactory.instance().client();
         docker.pauseContainerCmd(REDIS.getContainerId()).exec();
         try {
@@ -342,6 +365,7 @@ class NotificationServiceIntegrationTest {
         assertThat(notifications.findByEvent(eventId)).hasSize(2)
                 .allSatisfy(n -> assertThat(n.status()).isEqualTo(NotificationStatus.SENT));
         assertThat(output.getOut()).contains("event=RATE_LIMIT_REDIS_UNAVAILABLE account=" + from);
+        assertThat(redisUnavailable() - unavailableBefore).isEqualTo(2);   // the debit and the credit alert both failed open
         verify(handler, times(1)).handle(eq(eventId.toString()), any());   // no retry: nothing failed
         awaitNoLag();
     }
@@ -440,6 +464,22 @@ class NotificationServiceIntegrationTest {
 
     private static String account() {
         return "ACC-" + ThreadLocalRandom.current().nextInt(10_000_000, 99_999_999);
+    }
+
+    private double sent() {
+        return metrics.get("notifications").tag("status", "SENT").counter().count();
+    }
+
+    private double suppressed() {
+        return metrics.get("notifications").tag("status", "SUPPRESSED").counter().count();
+    }
+
+    private double deadLettered() {
+        return metrics.get("dead.lettered.events").counter().count();
+    }
+
+    private double redisUnavailable() {
+        return metrics.get("ratelimit.redis.unavailable").counter().count();
     }
 
     private double duplicates() {

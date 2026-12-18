@@ -12,6 +12,7 @@ import com.paywatch.banking.exception.BusinessRejectionException;
 import com.paywatch.banking.exception.DuplicateIdempotencyKeyException;
 import com.paywatch.banking.exception.Problems;
 import com.paywatch.banking.exception.RejectReason;
+import com.paywatch.banking.metrics.TransferMetrics;
 import com.paywatch.banking.repository.TransferRepository;
 import com.paywatch.banking.service.TransferService;
 import org.slf4j.Logger;
@@ -43,13 +44,15 @@ public class IdempotentTransferHandler {
     private final TransferRepository transfers;
     private final IdempotencyStore store;
     private final ObjectMapper objectMapper;
+    private final TransferMetrics metrics;
 
     public IdempotentTransferHandler(TransferService transferService, TransferRepository transfers,
-                                     IdempotencyStore store, ObjectMapper objectMapper) {
+                                     IdempotencyStore store, ObjectMapper objectMapper, TransferMetrics metrics) {
         this.transferService = transferService;
         this.transfers = transfers;
         this.store = store;
         this.objectMapper = objectMapper;
+        this.metrics = metrics;
     }
 
     public IdempotentResponse submit(String key, TransferRequest request) {
@@ -89,6 +92,7 @@ public class IdempotentTransferHandler {
         }
         log.info("event=IDEMPOTENT_REPLAY idempotencyKey={} transferId={} status={} httpStatus={} source=redis",
                 key, stored.transferId(), stored.status(), stored.httpStatus());
+        metrics.replay();
         return IdempotentResponse.replay(stored);
     }
 
@@ -128,6 +132,7 @@ public class IdempotentTransferHandler {
         }
         log.info("event=IDEMPOTENT_REPLAY idempotencyKey={} transferId={} status={} httpStatus={} source=db",
                 key, result.transferId(), result.status(), result.httpStatus());
+        metrics.replay();
         return IdempotentResponse.replay(result);
     }
 

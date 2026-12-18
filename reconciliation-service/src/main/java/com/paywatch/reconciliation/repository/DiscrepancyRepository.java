@@ -39,6 +39,11 @@ public class DiscrepancyRepository {
         return jdbc.query("SELECT * FROM discrepancies WHERE status = 'OPEN' ORDER BY id", MAPPER);
     }
 
+    public long countOpen(DiscrepancyType type) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM discrepancies WHERE status = 'OPEN' AND type = ?", Long.class, type.name());
+        return n == null ? 0 : n;
+    }
+
     public Discrepancy insert(Finding f, long runId, Instant now) {
         return jdbc.queryForObject("""
                 INSERT INTO discrepancies (type, discrepancy_key, transfer_id, account, expected, actual, details,

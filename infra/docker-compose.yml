@@ -65,5 +65,35 @@ services:
       kafka:
         condition: service_healthy
 
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: paywatch-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - paywatch-prometheus-data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # the services run on the host, not in Docker
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    container_name: paywatch-grafana
+    ports:
+      - "3000:3000"                            # Kafka UI already uses 8080
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin        # local learning setup only
+      GF_USERS_DEFAULT_THEME: light
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - paywatch-grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
 volumes:
   paywatch-pgdata:
+  paywatch-prometheus-data:
+  paywatch-grafana-data:

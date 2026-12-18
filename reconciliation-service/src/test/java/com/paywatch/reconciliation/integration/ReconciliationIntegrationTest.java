@@ -22,6 +22,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -48,6 +49,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -58,6 +60,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability   // Spring Boot tests switch metric exporters off by default; /actuator/prometheus needs this
 class ReconciliationIntegrationTest {
 
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16");
@@ -99,6 +102,8 @@ class ReconciliationIntegrationTest {
     DiscrepancyRepository discrepancies;
     @Autowired
     ReceivedEventRepository events;
+    @Autowired
+    com.paywatch.reconciliation.repository.ReconRunRepository runRepository;
     @Autowired
     KafkaTemplate<String, String> kafka;
     @Autowired
@@ -186,6 +191,7 @@ class ReconciliationIntegrationTest {
 
     @Test
     void anUnbalancedLedgerAndABalanceDriftAreReported() {
+        double completedBefore = runs("COMPLETED");
         BANK.totalDebits = "100.00";
         BANK.totalCredits = "90.00";
         BANK.account("ACC-7", "50.00", "40.00");   // balance column says 50, journal lines say 40
@@ -200,6 +206,11 @@ class ReconciliationIntegrationTest {
         assertThat(drift.account()).isEqualTo("ACC-7");
         assertThat(drift.expected()).isEqualTo("40.00");   // what the ledger says it should be
         assertThat(drift.actual()).isEqualTo("50.00");     // what the balance column says
+        // metrics: the run was counted, and the gauge is read from the table, per type
+        assertThat(runs("COMPLETED") - completedBefore).isEqualTo(1);
+        assertThat(open(DiscrepancyType.UNBALANCED_LEDGER)).isEqualTo(1);
+        assertThat(open(DiscrepancyType.BALANCE_DRIFT)).isEqualTo(1);
+        assertThat(open(DiscrepancyType.MISSING_EVENT)).isZero();
     }
 
     @Test
@@ -241,6 +252,7 @@ class ReconciliationIntegrationTest {
     void whenBankingIsDownTheRunFailsAndNothingIsOpenedOrResolved() throws Exception {
         long id = BANK.transfer("ACC-1", "ACC-2", "4.00", OLD);
         BANK.transfer("ACC-5", "ACC-6", "4.00", OLD);
+        double failedBefore = runs("FAILED"), completedBefore = runs("COMPLETED");
         reconciliation.run(RunTrigger.MANUAL);                          // 2 x MISSING_EVENT
         assertThat(discrepancies.find(DiscrepancyStatus.OPEN, 100)).hasSize(2);
 
@@ -253,11 +265,35 @@ class ReconciliationIntegrationTest {
         assertThat(failed.finishedAt()).isNotNull();
         assertThat(discrepancies.find(DiscrepancyStatus.OPEN, 100)).hasSize(2);   // untouched
         assertThat(discrepancies.find(DiscrepancyStatus.RESOLVED, 100)).isEmpty();
+        assertThat(runs("FAILED") - failedBefore).isEqualTo(1);
+        assertThat(open(DiscrepancyType.MISSING_EVENT)).isEqualTo(2);   // the gauge did not change either
 
         BANK.down = false;
         ReconRun recovered = reconciliation.run(RunTrigger.MANUAL);          // a failed run does not block the next
         assertThat(recovered.status()).isEqualTo(RunStatus.COMPLETED);
         assertThat(discrepancies.find(DiscrepancyStatus.OPEN, 100)).hasSize(1);
+        assertThat(runs("COMPLETED") - completedBefore).isEqualTo(2);   // first and third run
+        assertThat(open(DiscrepancyType.MISSING_EVENT)).isEqualTo(1);
+    }
+
+    @Test
+    void aSecondRunWhileOneIsRunningIsCountedAsSkippedAndTheMetricsAreServedWithTheApplicationTag() throws Exception {
+        double skippedBefore = runs("SKIPPED");
+        long running = runRepository.start(RunTrigger.MANUAL, Instant.now());   // a run that is still RUNNING
+
+        assertThatThrownBy(() -> reconciliation.run(RunTrigger.SCHEDULED))
+                .isInstanceOf(com.paywatch.reconciliation.exception.RunAlreadyInProgressException.class);
+        runRepository.fail(running, Instant.now(), "test cleanup");
+
+        assertThat(runs("SKIPPED") - skippedBefore).isEqualTo(1);
+        String text = mvc.perform(get("/actuator/prometheus")).andReturn().getResponse().getContentAsString();
+        assertThat(text).contains("recon_runs_total{application=\"reconciliation-service\",status=\"COMPLETED\"}");
+        assertThat(text).contains("recon_runs_total{application=\"reconciliation-service\",status=\"FAILED\"}");
+        assertThat(text).contains("recon_runs_total{application=\"reconciliation-service\",status=\"SKIPPED\"}");
+        assertThat(text).contains("recon_discrepancies_open{application=\"reconciliation-service\",type=\"MISSING_EVENT\"}");
+        assertThat(text).contains("dead_lettered_events_total{application=\"reconciliation-service\"}");
+        assertThat(text).contains("recon_events_duplicate_total{application=\"reconciliation-service\"}");
+        assertThat(text).contains("kafka_consumer_fetch_manager_records_lag_max{application=\"reconciliation-service\"");
     }
 
     @Test
@@ -303,6 +339,14 @@ class ReconciliationIntegrationTest {
         List<Discrepancy> open = discrepancies.find(DiscrepancyStatus.OPEN, 100);
         assertThat(open).hasSize(1);
         return open.get(0);
+    }
+
+    private double runs(String status) {
+        return metrics.get("recon.runs").tag("status", status).counter().count();
+    }
+
+    private double open(DiscrepancyType type) {
+        return metrics.get("recon.discrepancies.open").tag("type", type.name()).gauge().value();
     }
 
     private double duplicates() {

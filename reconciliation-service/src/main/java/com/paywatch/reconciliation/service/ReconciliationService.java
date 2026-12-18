@@ -8,6 +8,8 @@ import com.paywatch.reconciliation.domain.Discrepancy;
 import com.paywatch.reconciliation.domain.ReceivedEvent;
 import com.paywatch.reconciliation.domain.ReconRun;
 import com.paywatch.reconciliation.domain.RunTrigger;
+import com.paywatch.reconciliation.exception.RunAlreadyInProgressException;
+import com.paywatch.reconciliation.metrics.ReconMetrics;
 import com.paywatch.reconciliation.repository.ReceivedEventRepository;
 import com.paywatch.reconciliation.repository.ReconRunRepository;
 import org.slf4j.Logger;
@@ -36,9 +38,11 @@ public class ReconciliationService {
     private final DiscrepancyWriter writer;
     private final ReconProperties props;
     private final Clock clock;
+    private final ReconMetrics metrics;
 
     public ReconciliationService(ReconRunRepository runs, ReceivedEventRepository events, BankingClient banking,
-                                 ReconciliationChecker checker, DiscrepancyWriter writer, ReconProperties props, Clock clock) {
+                                 ReconciliationChecker checker, DiscrepancyWriter writer, ReconProperties props, Clock clock,
+                                 ReconMetrics metrics) {
         this.runs = runs;
         this.events = events;
         this.banking = banking;
@@ -46,11 +50,18 @@ public class ReconciliationService {
         this.writer = writer;
         this.props = props;
         this.clock = clock;
+        this.metrics = metrics;
     }
 
     /** @throws com.paywatch.reconciliation.exception.RunAlreadyInProgressException if another run is RUNNING */
-        public ReconRun run(RunTrigger trigger) {
-        long runId = runs.start(trigger, clock.instant());
+    public ReconRun run(RunTrigger trigger) {
+        long runId;
+        try {
+            runId = runs.start(trigger, clock.instant());
+        } catch (RunAlreadyInProgressException e) {
+            metrics.runSkipped();
+            throw e;
+        }
         String previousCorrelation = MDC.get("correlationId");
         MDC.put("runId", String.valueOf(runId));
         if (previousCorrelation == null) {
@@ -86,9 +97,11 @@ public class ReconciliationService {
                     runId, result.transfersChecked(), result.eventsChecked(), result.matched(),
                     outcome.opened().size() + outcome.stillOpen(), outcome.opened().size(), outcome.stillOpen(),
                     outcome.resolved().size(), (System.nanoTime() - start) / 1_000_000);
+            metrics.runCompleted();
         } catch (RuntimeException e) {
             String error = describe(e);
             runs.fail(runId, clock.instant(), error);
+            metrics.runFailed();
             log.error("event=RECON_RUN_FAILED runId={} durationMs={} error=\"{}\"",
                     runId, (System.nanoTime() - start) / 1_000_000, error);
         } finally {

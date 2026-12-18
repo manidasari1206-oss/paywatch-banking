@@ -1,6 +1,8 @@
 package com.paywatch.notification.ratelimit;
 
 import com.paywatch.notification.config.RateLimitProperties;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -27,11 +29,15 @@ public class NotificationRateLimiter {
     private final StringRedisTemplate redis;
     private final RateLimitProperties props;
     private final Clock clock;
+    private final Counter redisUnavailable;
 
-    public NotificationRateLimiter(StringRedisTemplate redis, RateLimitProperties props, Clock clock) {
+    public NotificationRateLimiter(StringRedisTemplate redis, RateLimitProperties props, Clock clock,
+                                   MeterRegistry metrics) {
         this.redis = redis;
         this.props = props;
         this.clock = clock;
+        this.redisUnavailable = Counter.builder("ratelimit.redis.unavailable")
+                .description("Rate-limit checks that failed open because Redis could not be asked").register(metrics);
     }
 
     public static String key(String account, long epochMinute) {
@@ -55,6 +61,7 @@ public class NotificationRateLimiter {
             }
             return new Decision(count <= limit, count, limit, true);
         } catch (RuntimeException e) {
+            redisUnavailable.increment();
             log.warn("event=RATE_LIMIT_REDIS_UNAVAILABLE account={} key={} action=ALLOW error=\"{}\"",
                     account, key, e.getClass().getSimpleName() + ": " + e.getMessage());
             return new Decision(true, -1, limit, false);

@@ -29,6 +29,8 @@ public class TransferEventHandler {
     private final ObjectMapper objectMapper;
     private final Counter processedCounter;
     private final Counter duplicateCounter;
+    private final Counter sentCounter;
+    private final Counter suppressedCounter;
 
     public TransferEventHandler(NotificationProcessor processor, ObjectMapper objectMapper, MeterRegistry metrics) {
         this.processor = processor;
@@ -37,6 +39,14 @@ public class TransferEventHandler {
                 .description("Events turned into notifications").register(metrics);
         this.duplicateCounter = Counter.builder("notification.events.duplicate")
                 .description("Redelivered events skipped because their eventId was already processed").register(metrics);
+        // Counted after the DB commit (here, not in the processor), so a rolled-back and retried event is not counted twice
+        this.sentCounter = notifications(metrics, NotificationStatus.SENT);
+        this.suppressedCounter = notifications(metrics, NotificationStatus.SUPPRESSED);
+    }
+
+    private static Counter notifications(MeterRegistry metrics, NotificationStatus status) {
+        return Counter.builder("notifications").tag("status", status.name())
+                .description("Notifications saved, by status").register(metrics);
     }
 
     /** @return true if the event was new, false if it was a duplicate (skipped). */
@@ -56,10 +66,12 @@ public class TransferEventHandler {
                 // Over the limit: recorded, not sent. Not an error, so no retry and no dead-letter.
                 log.info("event=NOTIFICATION_SUPPRESSED notificationId={} eventId={} account={} type={} count={} limit={}",
                         n.id(), n.eventId(), n.recipientAccount(), n.type(), s.decision().count(), s.decision().limit());
+                suppressedCounter.increment();
             } else {
                 // "Sending" is simulated: the log line below is the notification
                 log.info("event=NOTIFICATION_SAVED notificationId={} eventId={} recipient={} type={} channel={} status={} message=\"{}\"",
                         n.id(), n.eventId(), n.recipientAccount(), n.type(), n.channel(), n.status(), n.message());
+                sentCounter.increment();
             }
         }
         processedCounter.increment();

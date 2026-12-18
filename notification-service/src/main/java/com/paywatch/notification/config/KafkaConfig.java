@@ -3,6 +3,8 @@ package com.paywatch.notification.config;
 import com.paywatch.notification.consumer.EventHeaders;
 import com.paywatch.notification.consumer.Topics;
 import com.paywatch.notification.exception.InvalidEventException;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
@@ -41,11 +43,15 @@ public class KafkaConfig {
      * Invalid messages (InvalidEventException) skip the retries and go straight to the DLT.
      */
     @Bean
-    public DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, String> kafkaTemplate, RetryProperties retry) {
+    public DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, String> kafkaTemplate, RetryProperties retry,
+                                                  MeterRegistry metrics) {
         DeadLetterPublishingRecoverer toDlt = new DeadLetterPublishingRecoverer(kafkaTemplate);
+        Counter deadLettered = Counter.builder("dead.lettered.events")
+                .description("Records published to the dead-letter topic").register(metrics);
 
         ConsumerRecordRecoverer recoverer = (record, ex) -> {
             toDlt.accept(record, ex);   // returns only after Kafka acknowledged the DLT record
+            deadLettered.increment();
             EventHeaders.runWith(record, () -> log.error(
                     "event=EVENT_DEAD_LETTERED topic={} partition={} offset={} eventId={} dlt={} reason=\"{}\"",
                     record.topic(), record.partition(), record.offset(), EventHeaders.get(record, EventHeaders.EVENT_ID),

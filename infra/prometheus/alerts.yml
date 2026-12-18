@@ -1,0 +1,36 @@
+# Alert rules only (no Alertmanager yet): see them at http://localhost:9090/alerts
+groups:
+  - name: paywatch
+    rules:
+      - alert: OutboxBacklog
+        expr: outbox_unpublished_count > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.application }}: {{ $value }} outbox events not yet in Kafka for 2 minutes"
+
+      - alert: EventDeadLettered
+        expr: increase(dead_lettered_events_total[5m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.application }} sent a record to the dead-letter topic in the last 5 minutes"
+
+      - alert: ReconRunFailed
+        expr: increase(recon_runs_total{status="FAILED"}[5m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "A reconciliation run FAILED in the last 5 minutes (banking-service unreachable or DB error)"
+
+      - alert: OpenDiscrepancies
+        expr: sum by (application) (recon_discrepancies_open) > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} reconciliation discrepancies have been OPEN for 5 minutes"
+
+      - alert: ServiceDown
+        expr: up == 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.job }} ({{ $labels.instance }}) is not answering Prometheus scrapes"

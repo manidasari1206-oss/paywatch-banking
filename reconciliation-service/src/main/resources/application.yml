@@ -51,10 +51,13 @@ app:
   log-dir: ${PAYWATCH_LOG_DIR:C:/paywatch/logs}
 
 management:
+  metrics:
+    tags:
+      application: ${spring.application.name}   # every metric carries application=<service>
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       show-details: always
