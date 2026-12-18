@@ -1,0 +1,6 @@
+# Matches infra/docker-compose.yml (paywatch-postgres, database banking_db)
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/banking_db
+    username: ${DB_USER:paywatch}
+    password: ${DB_PASSWORD:paywatch}

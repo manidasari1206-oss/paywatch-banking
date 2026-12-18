@@ -1,0 +1,7 @@
+# Activate with: -Dspring-boot.run.profiles=local,debug-sql
+# SQL statements and transaction begin/commit/rollback. Bind values are NOT logged on purpose.
+logging:
+  level:
+    org.hibernate.SQL: DEBUG
+    org.springframework.orm.jpa.JpaTransactionManager: DEBUG
+    org.springframework.transaction.support.TransactionTemplate: DEBUG

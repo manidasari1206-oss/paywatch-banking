@@ -1,0 +1,97 @@
+package com.paywatch.banking.service;
+
+import com.paywatch.banking.domain.Transfer;
+import com.paywatch.banking.dto.TransferRequest;
+import com.paywatch.banking.exception.BusinessRejectionException;
+import com.paywatch.banking.exception.OperationFailedException;
+import com.paywatch.banking.exception.RejectReason;
+import com.paywatch.banking.logging.TransactionEventLogger;
+import com.paywatch.banking.repository.TransferRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+
+/**
+ * Entry point for transfers. Deliberately NOT transactional: the transaction lives in
+ * TransferProcessor, so by the time we get an exception here it has already rolled back and we
+ * can record the attempt and log the outcome safely.
+ */
+@Service
+public class TransferService {
+
+    private static final Logger log = LoggerFactory.getLogger(TransferService.class);
+
+    private final TransferProcessor processor;
+    private final TransferAttemptRecorder recorder;
+    private final TransferRepository transfers;
+    private final TransactionEventLogger txEvents;
+
+    public TransferService(TransferProcessor processor, TransferAttemptRecorder recorder,
+                           TransferRepository transfers, TransactionEventLogger txEvents) {
+        this.processor = processor;
+        this.recorder = recorder;
+        this.transfers = transfers;
+        this.txEvents = txEvents;
+    }
+
+    public Transfer transfer(TransferRequest request) {
+        String from = request.fromAccount();
+        String to = request.toAccount();
+        BigDecimal amount = request.amount();
+        long start = System.nanoTime();
+
+        log.info("event=TRANSFER_REQUESTED from={} to={} amount={}", from, to, amount.toPlainString());
+        txEvents.log("TRANSFER_REQUESTED", from, to, amount, "REQUESTED", null, null);
+        try {
+            Transfer done = processor.process(from, to, amount, request.note());
+            long ms = elapsedMs(start);
+            log.info("event=TRANSFER_COMPLETED transferId={} journalEntryId={} durationMs={}",
+                    done.getId(), done.getJournalEntryId(), ms);
+            txEvents.log("TRANSFER_COMPLETED", from, to, done.getAmount(), "COMPLETED", null, ms);
+            return done;
+
+        } catch (BusinessRejectionException e) {
+            long ms = elapsedMs(start);
+            String reason = e.getReason() + ": " + e.getMessage();
+            Long attemptId = saveAttempt(true, request, reason);
+            e.setTransferId(attemptId);
+            log.warn("event=TRANSFER_REJECTED transferId={} from={} to={} amount={} reason={}",
+                    attemptId, from, to, amount.toPlainString(), reason);
+            txEvents.log("TRANSFER_REJECTED", from, to, amount, "REJECTED", reason, ms);
+            throw e;
+
+        } catch (RuntimeException e) {
+            long ms = elapsedMs(start);
+            String reason = "INTERNAL_ERROR: " + e.getClass().getSimpleName();
+            Long attemptId = saveAttempt(false, request, reason);
+            log.error("event=TRANSFER_FAILED transferId={} from={} to={} amount={} transactionRolledBack=true",
+                    attemptId, from, to, amount.toPlainString(), e);
+            txEvents.log("TRANSFER_FAILED", from, to, amount, "FAILED", reason, ms);
+            throw new OperationFailedException("Transfer failed and was rolled back", attemptId, e);
+        }
+    }
+
+    public Transfer get(Long id) {
+        return transfers.findById(id).orElseThrow(() ->
+                new BusinessRejectionException(RejectReason.TRANSFER_NOT_FOUND, "Transfer " + id + " not found"));
+    }
+
+    /** Saves the attempt row; if even that fails we log it but still report the original problem. */
+    private Long saveAttempt(boolean rejected, TransferRequest r, String reason) {
+        try {
+            Transfer saved = rejected
+                    ? recorder.recordRejected(r.fromAccount(), r.toAccount(), r.amount(), r.note(), reason)
+                    : recorder.recordFailed(r.fromAccount(), r.toAccount(), r.amount(), r.note(), reason);
+            return saved.getId();
+        } catch (RuntimeException recordingError) {
+            log.error("event=TRANSFER_ATTEMPT_NOT_RECORDED reason={}", recordingError.toString());
+            return null;
+        }
+    }
+
+    private static long elapsedMs(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000;
+    }
+}

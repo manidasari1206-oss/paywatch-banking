@@ -1,0 +1,14 @@
+# Maven
+target/
+# IntelliJ
+.idea/
+*.iml
+out/
+# Env
+.env
+.env.*
+# Java / OS
+*.class
+*.log
+.DS_Store
+logs/

@@ -1,0 +1,32 @@
+# PayWatch Online Banking
+
+A personal learning project (not production) to learn Kafka, Redis and Spring Boot microservices for backend interviews.
+
+## Architecture
+Services:
+- **gateway** - single entry point, routes REST calls to services.
+- **banking-service** - customers, accounts, GL ledger, fund transfers, outbox.
+- **notification-service** - consumes events and sends notifications.
+- **reconciliation-service** - consumes events and checks ledger consistency.
+- **ai-insights** (optional) - spending insights.
+
+Each service owns its own Postgres database (banking_db, notification_db, recon_db). Services communicate through Kafka events; clients reach services over REST via the gateway.
+
+## Conventions
+- Java 17: compile with `--release 17` (the installed JDK is newer).
+- Spring Boot 3.x, Maven multi-module.
+- Base package `com.paywatch.<service>`.
+- NO Lombok.
+- Flyway for database migrations.
+- Constructor injection.
+- A `correlationId` on every request and every Kafka message.
+
+## Working rules
+- Build one phase at a time and stop after each phase; do not build ahead.
+- After each phase, give a short plain-language summary of what was created and how the parts connect.
+- Keep code simple and readable; add brief comments only where the reason is not obvious.
+
+## Phase status
+- Phase 0 (infra, parent pom, docs): DONE
+- Phase 1 (banking-service: customers, accounts, GL ledger, deposits, transfers, logging): DONE - 28 tests pass, runs on :8081 (`mvn spring-boot:run -pl banking-service -Dspring-boot.run.profiles=local`)
+- Phase 2: not started
