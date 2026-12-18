@@ -191,3 +191,73 @@ One transfer keeps one correlationId through banking (HTTP request, outbox publi
 - Retention is 7 days; older lines in the files are dropped by Alloy.
 - Rotated `*.log.gz` files are not read.
 - New lines appear within seconds. On the very first start, lines that are already old take about 2 to 3 minutes to show (until Loki flushes them).
+
+# Tracing: Micrometer Tracing + OpenTelemetry + Jaeger (Step 4C)
+
+A **trace** is everything one request caused, across all services. A **span** is one timed step in it.
+
+## Start it and open it
+
+```
+cd infra
+docker compose up -d jaeger
+docker compose restart grafana          # loads the Jaeger datasource
+```
+Restart the three services (profile `local`, banking with `-Dspring-boot.run.workingDirectory=C:/paywatch`).
+
+- Jaeger UI: http://localhost:16686
+- Grafana: http://localhost:3000/explore, datasource **Jaeger**
+- **Traces are kept in memory only** (max 20,000). Restarting or removing the Jaeger container deletes them.
+
+## Settings
+
+| Setting | Where | Value |
+|---|---|---|
+| `management.otlp.tracing.endpoint` | `application-local.yml` | `http://localhost:4318/v1/traces` (env `OTLP_TRACING_ENDPOINT`) |
+| `management.tracing.sampling.probability` | `application.yml` | `1.0`, every request (env `TRACING_SAMPLING`) |
+
+Only the `local` profile has an endpoint, so tests export nothing. If Jaeger is down the services work normally
+and log `Failed to export spans` errors.
+
+## What each span means
+
+| Span | Service | Meaning |
+|---|---|---|
+| `http post /api/v1/transfers` | banking | the whole HTTP request: validation, locks, ledger, outbox insert, commit |
+| `outbox publish` | banking | the scheduler publishing one outbox row, including marking it published. Tags `eventId`, `outbox.attempt` |
+| `transfers.completed send` | banking | the Kafka send, up to the broker's acknowledgement |
+| `transfers.completed receive` | notification, reconciliation | the listener handling one record, database work included |
+| `task scheduled-reconciliation.run-scheduled` | reconciliation | one scheduled run |
+| `http post /api/v1/reconciliation/run` | reconciliation | a manual run |
+| `http get` | reconciliation | the REST call to banking (client side) |
+| `http get /api/v1/reconciliation/...` | banking | banking answering that call, nested inside the client span |
+
+There are no JDBC or Redis spans: that would need extra libraries or wiring. Their time is inside the parent span.
+
+Not traced on purpose: `/actuator/**` requests (not exported; their metrics are still recorded) and the outbox
+poll that runs every second.
+
+## How to search
+
+In Jaeger pick **Service = banking-service** and put `correlationId=<id>` in **Tags**, then Find Traces.
+The tag is on HTTP server spans only. For a reconciliation run, banking's server span carries `recon-run-N`
+(scheduled) or the id you sent (manual).
+
+## The outbox design: keeping one trace
+
+The request only writes a row. The publisher sends it later, on a scheduler thread that knows nothing about the
+request, so the trace would end at the HTTP response and Kafka would start a new, unrelated one.
+
+1. `OutboxWriter` stores the W3C `traceparent` of the current span (`00-<traceId>-<spanId>-<flags>`) in
+   `outbox_events.traceparent` (migration V6), in the same transaction as the transfer.
+2. `OutboxPublisher` rebuilds that context from the row and starts the `outbox publish` span as its child.
+3. The Kafka observation puts the new `traceparent` in the record headers; the consumers continue from there.
+
+Why in the row: the row is the only thing that survives between the request and the publish, including a restart
+or a long Kafka outage. A thread-local or an in-memory map would not.
+
+Rows with a NULL `traceparent` (older rows, tracing off) publish as before, starting a new trace.
+Each failed send adds an `outbox publish` span with an error to the original trace.
+
+Note: with observation enabled, Spring Kafka's own timers (`spring_kafka_template_*`, `spring_kafka_listener_*`)
+have different tags than before. No dashboard or alert here uses them.

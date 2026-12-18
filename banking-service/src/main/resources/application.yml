@@ -24,6 +24,8 @@ spring:
       timeout: 500ms
       connect-timeout: 500ms
   kafka:
+    template:
+      observation-enabled: true        # send span + traceparent header on every record
     # EXTERNAL listener of paywatch-kafka (infra/docker-compose.yml). kafka:29092 is only for other containers.
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
@@ -50,6 +52,9 @@ outbox:
     max-backoff-ms: 30000
 
 management:
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING:1.0}   # every request locally; lower it with the env variable
   metrics:
     tags:
       application: ${spring.application.name}   # every metric carries application=<service>

@@ -116,6 +116,17 @@ services:
     depends_on:
       - loki
 
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    container_name: paywatch-jaeger
+    command: ["--memory.max-traces=20000"]    # traces are kept in memory only, gone after a restart
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+      COLLECTOR_OTLP_HTTP_HOST_PORT: "0.0.0.0:4318"
+    ports:
+      - "16686:16686"                          # UI
+      - "4318:4318"                            # OTLP over HTTP, used by the services on the host
+
 volumes:
   paywatch-pgdata:
   paywatch-prometheus-data:

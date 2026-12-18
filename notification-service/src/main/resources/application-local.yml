@@ -8,3 +8,9 @@ spring:
 notification:
   rate-limit:
     max-per-minute: 3                    # low on purpose: easy to see SUPPRESSED by hand
+
+# Only the local profile exports spans (to Jaeger). Without an endpoint, as in tests, nothing is sent.
+management:
+  otlp:
+    tracing:
+      endpoint: ${OTLP_TRACING_ENDPOINT:http://localhost:4318/v1/traces}

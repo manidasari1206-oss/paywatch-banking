@@ -27,11 +27,12 @@ public class OutboxRepository {
             rs.getString("payload"),
             rs.getString("correlation_id"),
             rs.getTimestamp("created_at").toInstant(),
-            rs.getInt("attempts"));
+            rs.getInt("attempts"),
+            rs.getString("traceparent"));
 
     private static final String COLUMNS =
             "id, aggregate_type, aggregate_id, event_type, partition_key, payload::text AS payload, "
-                    + "correlation_id, created_at, attempts";
+                    + "correlation_id, created_at, attempts, traceparent";
 
     private final JdbcTemplate jdbc;
 
@@ -42,11 +43,12 @@ public class OutboxRepository {
     public void insert(OutboxEvent e) {
         jdbc.update("""
                 INSERT INTO outbox_events
-                    (id, aggregate_type, aggregate_id, event_type, partition_key, payload, correlation_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                    (id, aggregate_type, aggregate_id, event_type, partition_key, payload, correlation_id, created_at,
+                     traceparent)
+                VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)
                 """,
                 e.id(), e.aggregateType(), e.aggregateId(), e.eventType(), e.partitionKey(), e.payload(),
-                e.correlationId(), Timestamp.from(e.createdAt()));
+                e.correlationId(), Timestamp.from(e.createdAt()), e.traceparent());
     }
 
     /**

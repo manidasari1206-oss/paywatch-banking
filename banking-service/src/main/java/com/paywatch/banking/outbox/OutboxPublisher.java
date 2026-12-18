@@ -1,6 +1,8 @@
 package com.paywatch.banking.outbox;
 
 import com.paywatch.banking.common.CorrelationId;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.slf4j.Logger;
@@ -35,6 +37,7 @@ public class OutboxPublisher {
     private final KafkaAdmin kafkaAdmin;
     private final TransactionTemplate tx;
     private final OutboxProperties props;
+    private final OutboxTracing tracing;
 
     // Only touched by the single scheduler thread
     private int consecutiveFailures;
@@ -42,12 +45,13 @@ public class OutboxPublisher {
     private boolean topicsReady;
 
     public OutboxPublisher(OutboxRepository outbox, KafkaTemplate<String, String> kafka, KafkaAdmin kafkaAdmin,
-                           TransactionTemplate tx, OutboxProperties props) {
+                           TransactionTemplate tx, OutboxProperties props, OutboxTracing tracing) {
         this.outbox = outbox;
         this.kafka = kafka;
         this.kafkaAdmin = kafkaAdmin;
         this.tx = tx;
         this.props = props;
+        this.tracing = tracing;
     }
 
     @Scheduled(fixedDelayString = "${outbox.publisher.poll-interval-ms:1000}", initialDelay = 1000)
@@ -83,7 +87,8 @@ public class OutboxPublisher {
         List<OutboxEvent> batch = outbox.lockNextBatch(props.batchSize());
         for (OutboxEvent event : batch) {
             MDC.put(CorrelationId.MDC_KEY, event.correlationId() == null ? "-" : event.correlationId());
-            try {
+            Span span = tracing.startPublishSpan(event);   // null for rows without a trace
+            try (Tracer.SpanInScope ignored = tracing.makeCurrent(span)) {
                 RecordMetadata meta = send(event);
                 outbox.markPublished(event.id());
                 log.info("event=OUTBOX_PUBLISHED eventId={} eventType={} topic={} partition={} offset={} key={} attempts={}",
@@ -93,11 +98,17 @@ public class OutboxPublisher {
                 if (e instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
                 }
+                if (span != null) {
+                    span.error(e);   // failed attempts show up in the transfer's trace
+                }
                 outbox.markFailed(event.id(), describe(e));
                 log.warn("event=OUTBOX_PUBLISH_FAILED eventId={} eventType={} key={} attempts={} error={}",
                         event.id(), event.eventType(), event.partitionKey(), event.attempts() + 1, describe(e));
                 return false;
             } finally {
+                if (span != null) {
+                    span.end();
+                }
                 MDC.remove(CorrelationId.MDC_KEY);
             }
         }

@@ -26,10 +26,12 @@ public class OutboxWriter {
 
     private final OutboxRepository outbox;
     private final ObjectMapper objectMapper;
+    private final OutboxTracing tracing;
 
-    public OutboxWriter(OutboxRepository outbox, ObjectMapper objectMapper) {
+    public OutboxWriter(OutboxRepository outbox, ObjectMapper objectMapper, OutboxTracing tracing) {
         this.outbox = outbox;
         this.objectMapper = objectMapper;
+        this.tracing = tracing;
     }
 
     public UUID transferCompleted(Transfer transfer, String currency) {
@@ -53,7 +55,7 @@ public class OutboxWriter {
         // order in which transfers really happened (DB now() would be the transaction START time).
         outbox.insert(new OutboxEvent(eventId, AGGREGATE_TRANSFER, transfer.getId().toString(), TRANSFER_COMPLETED,
                 transfer.getFromAccount(), toJson(payload), CorrelationId.current(),
-                Instant.now().truncatedTo(ChronoUnit.MICROS), 0));
+                Instant.now().truncatedTo(ChronoUnit.MICROS), 0, tracing.currentTraceparent()));
         log.info("event=OUTBOX_EVENT_CREATED eventId={} eventType={} transferId={} partitionKey={}",
                 eventId, TRANSFER_COMPLETED, transfer.getId(), transfer.getFromAccount());
         return eventId;

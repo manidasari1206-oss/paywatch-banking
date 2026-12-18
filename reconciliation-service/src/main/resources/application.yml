@@ -15,7 +15,10 @@ spring:
       group-id: reconciliation-service
       enable-auto-commit: false          # we commit ourselves, only after the database commit
       auto-offset-reset: earliest        # a brand-new group starts from the beginning of the topic
+    template:
+      observation-enabled: true          # dead-letter sends stay in the trace
     listener:
+      observation-enabled: true          # continue the trace from the record headers
       ack-mode: manual_immediate         # offset is committed the moment we call ack.acknowledge()
     producer:                            # only used to publish to the dead-letter topic
       acks: all
@@ -51,6 +54,9 @@ app:
   log-dir: ${PAYWATCH_LOG_DIR:C:/paywatch/logs}
 
 management:
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING:1.0}   # every request locally; lower it with the env variable
   metrics:
     tags:
       application: ${spring.application.name}   # every metric carries application=<service>

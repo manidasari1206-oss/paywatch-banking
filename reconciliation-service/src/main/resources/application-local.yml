@@ -8,3 +8,9 @@ spring:
 recon:
   grace-seconds: 20                      # short, so a hand test does not wait two minutes
   min-transfer-id: 10                    # transfers made before Step 2B (the outbox) never had an event
+
+# Only the local profile exports spans (to Jaeger). Without an endpoint, as in tests, nothing is sent.
+management:
+  otlp:
+    tracing:
+      endpoint: ${OTLP_TRACING_ENDPOINT:http://localhost:4318/v1/traces}

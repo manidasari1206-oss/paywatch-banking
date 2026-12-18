@@ -6,6 +6,7 @@ import com.paywatch.banking.service.AccountService;
 import com.paywatch.banking.service.CustomerService;
 import com.paywatch.banking.service.DepositService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -21,6 +22,9 @@ import java.util.UUID;
  * so the tests exercise the real migrations, triggers and constraints.
  */
 @SpringBootTest
+// Spring Boot tests switch tracing off. On here for every context: any of their publishers may send a row.
+// Nothing is exported, because no OTLP endpoint is configured in tests.
+@AutoConfigureObservability
 abstract class AbstractIntegrationTest {
 
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16");

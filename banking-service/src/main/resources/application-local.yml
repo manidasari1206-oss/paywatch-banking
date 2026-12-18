@@ -4,3 +4,9 @@ spring:
     url: jdbc:postgresql://localhost:5432/banking_db
     username: ${DB_USER:paywatch}
     password: ${DB_PASSWORD:paywatch}
+
+# Only the local profile exports spans (to Jaeger). Without an endpoint, as in tests, nothing is sent.
+management:
+  otlp:
+    tracing:
+      endpoint: ${OTLP_TRACING_ENDPOINT:http://localhost:4318/v1/traces}

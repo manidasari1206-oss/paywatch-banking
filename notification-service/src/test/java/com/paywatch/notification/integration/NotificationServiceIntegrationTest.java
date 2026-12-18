@@ -75,7 +75,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-@AutoConfigureObservability   // Spring Boot tests switch metric exporters off by default; /actuator/prometheus needs this
+@AutoConfigureObservability(tracing = false)   // Spring Boot tests switch metric exporters off by default; /actuator/prometheus needs this
 @ExtendWith(OutputCaptureExtension.class)
 class NotificationServiceIntegrationTest {
 
