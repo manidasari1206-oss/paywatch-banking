@@ -9,6 +9,7 @@ import com.paywatch.banking.domain.JournalEntry;
 import com.paywatch.banking.domain.Transfer;
 import com.paywatch.banking.exception.BusinessRejectionException;
 import com.paywatch.banking.exception.RejectReason;
+import com.paywatch.banking.outbox.OutboxWriter;
 import com.paywatch.banking.repository.AccountRepository;
 import com.paywatch.banking.repository.TransferRepository;
 import org.slf4j.Logger;
@@ -25,7 +26,7 @@ import static com.paywatch.banking.service.LedgerService.LineSpec;
 
 /**
  * The money-moving part of a transfer, in ONE transaction: validate, lock, check funds, post the
- * journal entry, update balances, save the COMPLETED transfer. Any exception rolls all of it back.
+ * journal entry, update balances, save the COMPLETED transfer and its outbox event. Any exception rolls all of it back.
  * Recording of rejected/failed attempts happens outside, in TransferService.
  */
 @Service
@@ -36,11 +37,14 @@ public class TransferProcessor {
     private final AccountRepository accounts;
     private final LedgerService ledger;
     private final TransferRepository transfers;
+    private final OutboxWriter outbox;
 
-    public TransferProcessor(AccountRepository accounts, LedgerService ledger, TransferRepository transfers) {
+    public TransferProcessor(AccountRepository accounts, LedgerService ledger, TransferRepository transfers,
+                             OutboxWriter outbox) {
         this.accounts = accounts;
         this.ledger = ledger;
         this.transfers = transfers;
+        this.outbox = outbox;
     }
 
     @Transactional
@@ -102,8 +106,12 @@ public class TransferProcessor {
         log.info("event=BALANCES_UPDATED from={} before={} after={} to={} before={} after={}",
                 fromNumber, fromBefore, from.getBalance(), toNumber, toBefore, to.getBalance());
 
-        return transfers.save(Transfer.completed(fromNumber, toNumber, amount, note, entry.getId())
+        Transfer saved = transfers.save(Transfer.completed(fromNumber, toNumber, amount, note, entry.getId())
                 .withIdempotency(idempotencyKey, requestHash));
+
+        // 6. Outbox event, same transaction: committed together with the money movement or not at all
+        outbox.transferCompleted(saved, from.getCurrency());
+        return saved;
     }
 
     private static void requireActive(Account account) {

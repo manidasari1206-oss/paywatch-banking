@@ -30,4 +30,5 @@ Each service owns its own Postgres database (banking_db, notification_db, recon_
 - Phase 0 (infra, parent pom, docs): DONE
 - Phase 1 (banking-service: customers, accounts, GL ledger, deposits, transfers, logging): DONE - 28 tests pass, runs on :8081 (`mvn spring-boot:run -pl banking-service -Dspring-boot.run.profiles=local`)
 - Step 2A (idempotency for POST /transfers: Idempotency-Key header, Redis SET NX + stored replay, DB unique-index backstop): DONE - 41 tests pass. Needs paywatch-redis on 6379 at runtime; still works without it (DB only)
+- Step 2B (transactional outbox + Kafka publisher: outbox_events written in the transfer transaction, @Scheduled publisher with SKIP LOCKED, topic transfers.completed x3 keyed by from account, gauge outbox.unpublished.count): DONE - 46 tests pass. Delivery is at-least-once: consumers must de-duplicate by eventId. Needs paywatch-kafka (localhost:9092); without it transfers still work and events wait in the outbox. See docs/outbox.md
 - Phase 2 (rest): not started

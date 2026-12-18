@@ -11,12 +11,13 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.kafka.KafkaContainer;
 
 import java.math.BigDecimal;
 import java.util.UUID;
 
 /**
- * Starts ONE real Postgres and ONE Redis (Testcontainers) shared by all integration tests; Flyway builds the schema,
+ * Starts ONE real Postgres, ONE Redis and ONE Kafka (Testcontainers) shared by all integration tests; Flyway builds the schema,
  * so the tests exercise the real migrations, triggers and constraints.
  */
 @SpringBootTest
@@ -26,9 +27,12 @@ abstract class AbstractIntegrationTest {
 
     static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7").withExposedPorts(6379);
 
+    static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:3.8.0");
+
     static {
         POSTGRES.start();
         REDIS.start();
+        KAFKA.start();
     }
 
     @DynamicPropertySource
@@ -38,6 +42,14 @@ abstract class AbstractIntegrationTest {
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
+        registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
+        // Short timeouts and back-off so the "Kafka is down" test runs in seconds, not minutes
+        registry.add("spring.kafka.producer.properties.delivery.timeout.ms", () -> "3000");
+        registry.add("spring.kafka.producer.properties.request.timeout.ms", () -> "2000");
+        registry.add("spring.kafka.producer.properties.max.block.ms", () -> "2000");
+        registry.add("outbox.publisher.send-timeout-ms", () -> "8000");
+        registry.add("outbox.publisher.poll-interval-ms", () -> "200");
+        registry.add("outbox.publisher.max-backoff-ms", () -> "1000");
     }
 
     @Autowired

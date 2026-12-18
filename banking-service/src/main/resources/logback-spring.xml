@@ -32,6 +32,10 @@
     <encoder><pattern>%msg%n</pattern></encoder>
   </appender>
 
+  <!-- Kafka clients are very chatty (config dumps, reconnect spam while the broker is down) -->
+  <logger name="org.apache.kafka" level="WARN"/>
+  <logger name="org.apache.kafka.clients.NetworkClient" level="ERROR"/>
+
   <logger name="paywatch.transactions" level="INFO" additivity="false">
     <appender-ref ref="TX_FILE"/>
   </logger>

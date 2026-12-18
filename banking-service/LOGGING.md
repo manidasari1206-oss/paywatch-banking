@@ -104,3 +104,17 @@ grep '"idempotencyKey":"demo-key-1"' banking-service/logs/transactions.log
 redis-cli -p 6379 GET idem:transfer:demo-key-1            # or: docker exec paywatch-redis redis-cli GET idem:transfer:demo-key-1
 ```
 In the database, `transfers.idempotency_key` and `transfers.request_hash` are set on every row the API writes (COMPLETED, REJECTED and FAILED).
+
+## Outbox and Kafka (see docs/outbox.md)
+
+| Level | event | Logged by | Meaning |
+|---|---|---|---|
+| INFO | `OUTBOX_EVENT_CREATED` eventId, eventType, transferId, partitionKey | OutboxWriter | an event row was written inside the transfer's transaction. It is logged before COMMIT; if you later see `TRANSFER_FAILED` for the same correlationId, the row was rolled back with everything else |
+| INFO | `OUTBOX_PUBLISHED` eventId, eventType, topic, partition, offset, key, attempts | OutboxPublisher | Kafka acknowledged the record (acks=all) and `published_at` was set. `attempts` = earlier failed tries |
+| WARN | `OUTBOX_PUBLISH_FAILED` eventId, key, attempts, error | OutboxPublisher | sending failed (Kafka down, timeout...). The row stays unpublished with `attempts+1` and `last_error`. The rest of the batch waits |
+| WARN | `OUTBOX_PUBLISHER_BACKOFF` reason, consecutiveFailures, backoffMs | OutboxPublisher | the publisher pauses before the next try (1 s, doubling, max 30 s) |
+| WARN | `OUTBOX_PUBLISHER_ERROR` error | OutboxPublisher | something else went wrong (database down, topic setup failed). The job keeps running |
+
+The publisher runs on a background thread, so it has no HTTP request. While it handles a row it puts that row's `correlation_id` into the MDC, so `OUTBOX_PUBLISHED` and `OUTBOX_PUBLISH_FAILED` lines show the **original request's** correlationId. `grep "\[<id>\]"` therefore shows a transfer from the HTTP call all the way to its Kafka offset. The same id is in the Kafka record header `correlationId`, next to `eventId` and `eventType`.
+
+Kafka's own client logs are set to WARN (and its reconnect messages to ERROR) in logback-spring.xml, otherwise they flood the log while the broker is down.

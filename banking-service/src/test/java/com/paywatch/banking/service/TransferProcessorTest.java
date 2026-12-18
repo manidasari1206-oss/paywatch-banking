@@ -8,6 +8,7 @@ import com.paywatch.banking.domain.Transfer;
 import com.paywatch.banking.domain.TransferStatus;
 import com.paywatch.banking.exception.BusinessRejectionException;
 import com.paywatch.banking.exception.RejectReason;
+import com.paywatch.banking.outbox.OutboxWriter;
 import com.paywatch.banking.repository.AccountRepository;
 import com.paywatch.banking.repository.TransferRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +36,7 @@ class TransferProcessorTest {
     private AccountRepository accounts;
     private LedgerService ledger;
     private TransferRepository transfers;
+    private OutboxWriter outbox;
     private TransferProcessor processor;
 
     @BeforeEach
@@ -42,7 +44,8 @@ class TransferProcessorTest {
         accounts = mock(AccountRepository.class);
         ledger = mock(LedgerService.class);
         transfers = mock(TransferRepository.class);
-        processor = new TransferProcessor(accounts, ledger, transfers);
+        outbox = mock(OutboxWriter.class);
+        processor = new TransferProcessor(accounts, ledger, transfers, outbox);
         when(transfers.save(any(Transfer.class))).thenAnswer(inv -> inv.getArgument(0));
         when(ledger.postEntry(any(), any(), any())).thenAnswer(inv -> new JournalEntry(EntryType.TRANSFER, "t", null)
                 .withLine(Direction.DEBIT, new BigDecimal("1.00"), 1L, null)
@@ -83,6 +86,7 @@ class TransferProcessorTest {
         assertThat(lines.getValue()).containsExactly(
                 LedgerService.LineSpec.onAccount(Direction.DEBIT, new BigDecimal("40.00"), 1L),
                 LedgerService.LineSpec.onAccount(Direction.CREDIT, new BigDecimal("40.00"), 2L));
+        verify(outbox).transferCompleted(t, "USD");   // exactly one outbox event, same transaction
     }
 
     @Test
@@ -108,6 +112,7 @@ class TransferProcessorTest {
         assertThat(a.getBalance()).isEqualByComparingTo("10.00");
         verify(ledger, never()).postEntry(any(), any(), any());
         verify(transfers, never()).save(any());
+        verify(outbox, never()).transferCompleted(any(), any());
     }
 
     @Test

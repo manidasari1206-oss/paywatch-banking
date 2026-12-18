@@ -23,6 +23,31 @@ spring:
       # Short timeouts: if Redis is down, fall back to the DB quickly instead of hanging the request
       timeout: 500ms
       connect-timeout: 500ms
+  kafka:
+    # EXTERNAL listener of paywatch-kafka (infra/docker-compose.yml). kafka:29092 is only for other containers.
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all                        # leader AND in-sync replicas must have the record
+      properties:
+        enable.idempotence: true       # broker drops duplicates caused by producer retries
+        delivery.timeout.ms: 10000     # total time Kafka may spend on one send, retries included
+        request.timeout.ms: 5000
+        max.block.ms: 5000             # don't block a send for 60 s when the broker is down
+    admin:
+      # Topic creation gives up quickly if Kafka is down (defaults would block for ~30-60 s)
+      operation-timeout: 5s
+      close-timeout: 2s
+      properties:
+        request.timeout.ms: 5000
+        default.api.timeout.ms: 5000
+
+outbox:
+  publisher:
+    enabled: true
+    poll-interval-ms: 1000
+    batch-size: 50
+    send-timeout-ms: 15000             # must be > delivery.timeout.ms (see OutboxProperties)
+    max-backoff-ms: 30000
 
 management:
   endpoints:
