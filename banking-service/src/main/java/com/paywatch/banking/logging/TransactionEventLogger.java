@@ -3,8 +3,10 @@ package com.paywatch.banking.logging;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.paywatch.banking.common.CorrelationId;
+import com.paywatch.banking.common.Idempotency;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -31,6 +33,7 @@ public class TransactionEventLogger {
         fields.put("ts", Instant.now().toString());
         fields.put("event", event);
         fields.put("correlationId", CorrelationId.current());
+        putIfPresent(fields, "idempotencyKey", MDC.get(Idempotency.MDC_KEY));
         putIfPresent(fields, "from", from);
         putIfPresent(fields, "to", to);
         putIfPresent(fields, "amount", amount == null ? null : amount.toPlainString());

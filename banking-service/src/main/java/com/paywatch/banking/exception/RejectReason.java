@@ -12,7 +12,10 @@ public enum RejectReason {
     INSUFFICIENT_FUNDS(HttpStatus.UNPROCESSABLE_ENTITY, "Insufficient funds"),
     CUSTOMER_NOT_FOUND(HttpStatus.NOT_FOUND, "Customer not found"),
     TRANSFER_NOT_FOUND(HttpStatus.NOT_FOUND, "Transfer not found"),
-    EMAIL_ALREADY_REGISTERED(HttpStatus.CONFLICT, "Email already registered");
+    EMAIL_ALREADY_REGISTERED(HttpStatus.CONFLICT, "Email already registered"),
+    INVALID_IDEMPOTENCY_KEY(HttpStatus.BAD_REQUEST, "Invalid Idempotency-Key"),
+    IDEMPOTENCY_KEY_REUSED(HttpStatus.UNPROCESSABLE_ENTITY, "Idempotency-Key reused"),
+    IDEMPOTENCY_IN_PROGRESS(HttpStatus.CONFLICT, "Request in progress");
 
     private final HttpStatus status;
     private final String title;

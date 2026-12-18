@@ -16,6 +16,13 @@ spring:
     default-property-inclusion: non_null
   flyway:
     enabled: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}   # infra/paywatch-redis
+      port: ${REDIS_PORT:6379}
+      # Short timeouts: if Redis is down, fall back to the DB quickly instead of hanging the request
+      timeout: 500ms
+      connect-timeout: 500ms
 
 management:
   endpoints:

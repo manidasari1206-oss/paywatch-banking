@@ -2,6 +2,7 @@ package com.paywatch.banking.domain;
 
 import jakarta.persistence.*;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 @Entity
 @Table(name = "customers")
@@ -18,7 +19,7 @@ public class Customer {
     private String email;
 
     @Column(name = "created_at", nullable = false, updatable = false)
-    private Instant createdAt = Instant.now();
+    private Instant createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);   // Postgres stores microseconds
 
     protected Customer() {
     }

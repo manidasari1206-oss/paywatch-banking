@@ -46,9 +46,9 @@ class TransferServiceTest {
 
     @Test
     void rejectionIsRecordedAndCarriesTheAttemptId() {
-        when(processor.process(any(), any(), any(), any()))
+        when(processor.process(any(), any(), any(), any(), any(), any()))
                 .thenThrow(new BusinessRejectionException(RejectReason.INSUFFICIENT_FUNDS, "available 1.00, requested 50.00"));
-        when(recorder.recordRejected(any(), any(), any(), any(), anyString()))
+        when(recorder.recordRejected(any(), any(), any(), any(), anyString(), any(), any()))
                 .thenReturn(withId(Transfer.rejected("ACC-1", "ACC-2", new BigDecimal("50.00"), "note", "x"), 42L));
 
         Throwable t = catchThrowable(() -> service.transfer(request));
@@ -56,28 +56,28 @@ class TransferServiceTest {
         assertThat(t).isInstanceOf(BusinessRejectionException.class);
         assertThat(((BusinessRejectionException) t).getTransferId()).isEqualTo(42L);
         verify(recorder).recordRejected(eq("ACC-1"), eq("ACC-2"), eq(new BigDecimal("50.00")), eq("note"),
-                contains("INSUFFICIENT_FUNDS"));
-        verify(recorder, never()).recordFailed(any(), any(), any(), any(), any());
+                contains("INSUFFICIENT_FUNDS"), any(), any());
+        verify(recorder, never()).recordFailed(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
     void unexpectedErrorIsRecordedAsFailedAndWrapped() {
-        when(processor.process(any(), any(), any(), any())).thenThrow(new IllegalStateException("boom"));
-        when(recorder.recordFailed(any(), any(), any(), any(), anyString()))
+        when(processor.process(any(), any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("boom"));
+        when(recorder.recordFailed(any(), any(), any(), any(), anyString(), any(), any()))
                 .thenReturn(withId(Transfer.failed("ACC-1", "ACC-2", new BigDecimal("50.00"), "note", "x"), 7L));
 
         Throwable t = catchThrowable(() -> service.transfer(request));
 
         assertThat(t).isInstanceOf(OperationFailedException.class).hasCauseInstanceOf(IllegalStateException.class);
         assertThat(((OperationFailedException) t).getTransferId()).isEqualTo(7L);
-        verify(recorder).recordFailed(eq("ACC-1"), eq("ACC-2"), any(), any(), contains("IllegalStateException"));
+        verify(recorder).recordFailed(eq("ACC-1"), eq("ACC-2"), any(), any(), contains("IllegalStateException"), any(), any());
     }
 
     @Test
     void ifRecordingTheAttemptFailsTheOriginalErrorStillSurfaces() {
-        when(processor.process(any(), any(), any(), any()))
+        when(processor.process(any(), any(), any(), any(), any(), any()))
                 .thenThrow(new BusinessRejectionException(RejectReason.SAME_ACCOUNT, "same"));
-        when(recorder.recordRejected(any(), any(), any(), any(), anyString())).thenThrow(new RuntimeException("db down"));
+        when(recorder.recordRejected(any(), any(), any(), any(), anyString(), any(), any())).thenThrow(new RuntimeException("db down"));
 
         Throwable t = catchThrowable(() -> service.transfer(request));
 

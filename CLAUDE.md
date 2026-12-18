@@ -29,4 +29,5 @@ Each service owns its own Postgres database (banking_db, notification_db, recon_
 ## Phase status
 - Phase 0 (infra, parent pom, docs): DONE
 - Phase 1 (banking-service: customers, accounts, GL ledger, deposits, transfers, logging): DONE - 28 tests pass, runs on :8081 (`mvn spring-boot:run -pl banking-service -Dspring-boot.run.profiles=local`)
-- Phase 2: not started
+- Step 2A (idempotency for POST /transfers: Idempotency-Key header, Redis SET NX + stored replay, DB unique-index backstop): DONE - 41 tests pass. Needs paywatch-redis on 6379 at runtime; still works without it (DB only)
+- Phase 2 (rest): not started

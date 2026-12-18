@@ -2,9 +2,12 @@ package com.paywatch.banking.domain;
 
 import com.paywatch.banking.common.CorrelationId;
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 /** One transfer attempt, whatever its outcome. */
 @Entity
@@ -40,8 +43,15 @@ public class Transfer {
     @Column(name = "journal_entry_id")
     private Long journalEntryId;
 
+    @Column(name = "idempotency_key", updatable = false)
+    private String idempotencyKey;
+
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(name = "request_hash", length = 64, updatable = false)
+    private String requestHash;
+
     @Column(name = "created_at", nullable = false, updatable = false)
-    private Instant createdAt = Instant.now();
+    private Instant createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);   // Postgres stores microseconds
 
     protected Transfer() {
     }
@@ -75,6 +85,13 @@ public class Transfer {
         return t;
     }
 
+    /** Idempotency-Key and SHA-256 request hash of the HTTP call that created this row (null for old rows). */
+    public Transfer withIdempotency(String idempotencyKey, String requestHash) {
+        this.idempotencyKey = idempotencyKey;
+        this.requestHash = requestHash;
+        return this;
+    }
+
     private static String abbreviate(String s) {
         return s.length() <= REASON_MAX ? s : s.substring(0, REASON_MAX);
     }
@@ -88,5 +105,7 @@ public class Transfer {
     public String getFailureReason() { return failureReason; }
     public String getCorrelationId() { return correlationId; }
     public Long getJournalEntryId() { return journalEntryId; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public String getRequestHash() { return requestHash; }
     public Instant getCreatedAt() { return createdAt; }
 }

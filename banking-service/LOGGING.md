@@ -25,7 +25,7 @@ Send your own id (or read it from the `X-Correlation-Id` response header; one is
 
 ```
 curl -X POST localhost:8081/api/v1/transfers -H "Content-Type: application/json" \
-     -H "X-Correlation-Id: demo-transfer-1" \
+     -H "X-Correlation-Id: demo-transfer-1" -H "Idempotency-Key: demo-key-1" \
      -d '{"fromAccount":"ACC-1001","toAccount":"ACC-1002","amount":500.00}'
 
 grep "\[demo-transfer-1\]" banking-service/logs/banking-service.log      # PowerShell: Select-String "\[demo-transfer-1\]"
@@ -37,10 +37,10 @@ The same id is also stored in `transfers.correlation_id` and `journal_entries.co
 
 | # | event | Logged by | Meaning |
 |---|---|---|---|
-| 1 | `TRANSFER_REQUESTED` from, to, amount | TransferService | request accepted by the API (JSON syntax and field format already OK) |
+| 1 | `TRANSFER_REQUESTED` from, to, amount, idempotencyKey | TransferService | request accepted by the API (JSON syntax and field format already OK) |
 | 2 | `VALIDATION_PASSED` | TransferProcessor | amount valid, accounts differ, both accounts exist. No locks yet |
 | 3 | `ACCOUNTS_LOCKED` lockOrder | TransferProcessor | `SELECT ... FOR UPDATE` done on both accounts, **lowest id first**; this is what prevents deadlocks. Time between 2 and 3 = waiting for other transfers |
-| 4 | `BALANCE_CHECKED` available, required | TransferProcessor | accounts active, same currency, enough money (checked on the freshly locked rows) |
+| 4 | `BALANCE_CHECKED` available, required, result | TransferProcessor | accounts active and same currency; funds checked on the freshly locked rows. `result=OK`, or `result=INSUFFICIENT_FUNDS` (then a `TRANSFER_REJECTED` follows) |
 | 5 | `JOURNAL_POSTED` journalEntryId, debitTotal, creditTotal | TransferProcessor | balanced ledger entry inserted (totals must be equal) |
 | 6 | `BALANCES_UPDATED` before/after for both accounts | TransferProcessor | account balances changed (still inside the transaction) |
 | 7 | `TRANSFER_COMPLETED` transferId, journalEntryId, durationMs | TransferService | logged **after commit**, so if you see it the money really moved |
@@ -69,7 +69,7 @@ The `transfers` row is written in a separate transaction (`REQUIRES_NEW`), after
 {"ts":"2026-12-05T05:38:12.236Z","event":"TRANSFER_COMPLETED","correlationId":"demo-transfer-1","from":"ACC-1001","to":"ACC-1002","amount":"500.00","status":"COMPLETED","durationMs":40}
 {"ts":"...","event":"TRANSFER_REJECTED","correlationId":"demo-reject-1","from":"ACC-1001","to":"ACC-1002","amount":"9999.00","status":"REJECTED","reason":"INSUFFICIENT_FUNDS: available 500.00, requested 9999.00","durationMs":14}
 ```
-Fields: `ts`, `event`, `correlationId`, `from`, `to` (deposits only have `to`), `amount`, `status` (REQUESTED / COMPLETED / REJECTED / FAILED), `reason` (only if rejected or failed), `durationMs` (not on REQUESTED). Each request writes a `REQUESTED` line and one final line. Handy with `jq`, for example `jq 'select(.status=="REJECTED")' logs/transactions.log`.
+Fields: `ts`, `event`, `correlationId`, `idempotencyKey` (transfers sent through the API), `from`, `to` (deposits only have `to`), `amount`, `status` (REQUESTED / COMPLETED / REJECTED / FAILED), `reason` (only if rejected or failed), `durationMs` (not on REQUESTED). Each request writes a `REQUESTED` line and one final line. Handy with `jq`, for example `jq 'select(.status=="REJECTED")' logs/transactions.log`.
 
 ## DEBUG (off by default)
 
@@ -81,3 +81,26 @@ turns on Hibernate SQL statements and transaction begin / commit / rollback (`Jp
 ## What is never logged
 
 Names and email addresses (customers appear only as `customerId`), request bodies, transfer notes, database passwords. Account numbers and amounts are logged. Client-supplied correlation ids and account numbers are format-checked (letters, digits, `.`, `_`, `-`) so nobody can forge log lines.
+
+## Idempotency (POST /transfers)
+
+Every transfer request carries an `Idempotency-Key` header. Redis key `idem:transfer:{key}` holds `PROCESSING:{hash}` for 30 s while the transfer runs, then the stored response for 24 h. `hash` is the SHA-256 of `from|to|amount`. All lines carry the correlationId, and `idempotencyKey=` is in the message.
+
+| Level | event | Meaning |
+|---|---|---|
+| INFO | `IDEMPOTENCY_KEY_STORED` transferId, status, httpStatus, ttlSeconds | the final response (COMPLETED or REJECTED) was saved in Redis for 24 h |
+| INFO | `IDEMPOTENT_REPLAY` transferId, status, httpStatus, `source=redis` or `source=db` | a retry got the stored response back (header `Idempotent-Replay: true`). The ledger was not touched |
+| WARN | `IDEMPOTENCY_KEY_REUSED` | same key, different from/to/amount: 422, nothing done |
+| WARN | `IDEMPOTENCY_IN_PROGRESS` | same key while the first request is still running: 409 with `Retry-After: 1` |
+| WARN | `IDEMPOTENCY_DB_BACKSTOP` transferId, status, trigger | Redis did not know the key but the database did. `trigger=existing_row`: found before processing (Redis flushed, expired or down). `trigger=unique_constraint`: two requests raced past Redis and the unique index on `transfers.idempotency_key` stopped the second one (its transaction rolled back) |
+| INFO | `IDEMPOTENCY_KEY_RELEASED reason=transfer_failed` | the transfer FAILED (500), so the key was deleted and the client can retry with it |
+| WARN | `IDEMPOTENCY_STORE_UNAVAILABLE` operation, error, `fallback=db_unique_index` | Redis is down or timed out (500 ms). The request carries on, protected by the database alone |
+| WARN | `TRANSFER_DUPLICATE_KEY ... transactionRolledBack=true` | logged by TransferService just before `IDEMPOTENCY_DB_BACKSTOP trigger=unique_constraint` |
+
+Following one key across retries:
+```
+grep "idempotencyKey=demo-key-1" banking-service/logs/banking-service.log
+grep '"idempotencyKey":"demo-key-1"' banking-service/logs/transactions.log
+redis-cli -p 6379 GET idem:transfer:demo-key-1            # or: docker exec paywatch-redis redis-cli GET idem:transfer:demo-key-1
+```
+In the database, `transfers.idempotency_key` and `transfers.request_hash` are set on every row the API writes (COMPLETED, REJECTED and FAILED).

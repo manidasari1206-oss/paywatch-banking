@@ -22,12 +22,14 @@ public class TransferAttemptRecorder {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public Transfer recordRejected(String from, String to, BigDecimal amount, String note, String reason) {
-        return transfers.save(Transfer.rejected(from, to, amount, note, reason));
+    public Transfer recordRejected(String from, String to, BigDecimal amount, String note, String reason,
+                                   String idempotencyKey, String requestHash) {
+        return transfers.save(Transfer.rejected(from, to, amount, note, reason).withIdempotency(idempotencyKey, requestHash));
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public Transfer recordFailed(String from, String to, BigDecimal amount, String note, String reason) {
-        return transfers.save(Transfer.failed(from, to, amount, note, reason));
+    public Transfer recordFailed(String from, String to, BigDecimal amount, String note, String reason,
+                                 String idempotencyKey, String requestHash) {
+        return transfers.save(Transfer.failed(from, to, amount, note, reason).withIdempotency(idempotencyKey, requestHash));
     }
 }

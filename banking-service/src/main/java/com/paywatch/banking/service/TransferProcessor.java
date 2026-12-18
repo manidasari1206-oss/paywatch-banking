@@ -44,7 +44,8 @@ public class TransferProcessor {
     }
 
     @Transactional
-    public Transfer process(String fromNumber, String toNumber, BigDecimal requested, String note) {
+    public Transfer process(String fromNumber, String toNumber, BigDecimal requested, String note,
+                            String idempotencyKey, String requestHash) {
         // 1. Validate what we can without locking
         if (!Money.isValidAmount(requested)) {
             throw reject(RejectReason.INVALID_AMOUNT, "amount must be positive with at most 2 decimals");
@@ -77,11 +78,13 @@ public class TransferProcessor {
             throw reject(RejectReason.CURRENCY_MISMATCH,
                     "cannot transfer from " + from.getCurrency() + " to " + to.getCurrency());
         }
-        if (from.getBalance().compareTo(amount) < 0) {
+        boolean enough = from.getBalance().compareTo(amount) >= 0;
+        log.info("event=BALANCE_CHECKED account={} available={} required={} result={}",
+                fromNumber, from.getBalance(), amount, enough ? "OK" : "INSUFFICIENT_FUNDS");
+        if (!enough) {
             throw reject(RejectReason.INSUFFICIENT_FUNDS,
                     "available " + from.getBalance() + ", requested " + amount);
         }
-        log.info("event=BALANCE_CHECKED account={} available={} required={}", fromNumber, from.getBalance(), amount);
 
         // 4. Ledger: DR source account, CR destination account
         JournalEntry entry = ledger.postEntry(EntryType.TRANSFER, "Transfer " + fromNumber + " -> " + toNumber, List.of(
@@ -99,7 +102,8 @@ public class TransferProcessor {
         log.info("event=BALANCES_UPDATED from={} before={} after={} to={} before={} after={}",
                 fromNumber, fromBefore, from.getBalance(), toNumber, toBefore, to.getBalance());
 
-        return transfers.save(Transfer.completed(fromNumber, toNumber, amount, note, entry.getId()));
+        return transfers.save(Transfer.completed(fromNumber, toNumber, amount, note, entry.getId())
+                .withIdempotency(idempotencyKey, requestHash));
     }
 
     private static void requireActive(Account account) {

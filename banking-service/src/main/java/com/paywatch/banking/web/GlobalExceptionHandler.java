@@ -3,6 +3,7 @@ package com.paywatch.banking.web;
 import com.paywatch.banking.common.CorrelationId;
 import com.paywatch.banking.exception.BusinessRejectionException;
 import com.paywatch.banking.exception.OperationFailedException;
+import com.paywatch.banking.exception.Problems;
 import com.paywatch.banking.exception.RejectReason;
 import com.paywatch.banking.exception.UnbalancedEntryException;
 import org.slf4j.Logger;
@@ -20,7 +21,6 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
-import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -29,19 +29,16 @@ import java.util.Map;
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
-    private static final String TYPE_BASE = "https://paywatch.local/problems/";
 
     @ExceptionHandler(BusinessRejectionException.class)
-    public ProblemDetail handleRejection(BusinessRejectionException ex) {
+    public ResponseEntity<ProblemDetail> handleRejection(BusinessRejectionException ex) {
         RejectReason reason = ex.getReason();
-        ProblemDetail pd = ProblemDetail.forStatusAndDetail(reason.status(), ex.getMessage());
-        pd.setTitle(reason.title());
-        pd.setType(URI.create(TYPE_BASE + reason.name().toLowerCase().replace('_', '-')));
-        pd.setProperty("reason", reason.name());
-        if (ex.getTransferId() != null) {
-            pd.setProperty("transferId", ex.getTransferId());
+        ProblemDetail pd = Problems.rejection(reason, ex.getMessage(), ex.getTransferId(), CorrelationId.current());
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(reason.status());
+        if (reason == RejectReason.IDEMPOTENCY_IN_PROGRESS) {
+            response.header(HttpHeaders.RETRY_AFTER, "1");
         }
-        return withCorrelation(pd);
+        return response.body(pd);
     }
 
     /** Already logged with its stack trace where it happened (TRANSFER_FAILED / DEPOSIT_FAILED). */
@@ -50,7 +47,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail pd = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR,
                 "The operation failed and was rolled back. Nothing was changed. Quote the correlationId when reporting.");
         pd.setTitle("Operation failed");
-        pd.setType(URI.create(TYPE_BASE + "operation-failed"));
+        pd.setType(Problems.type("operation-failed"));
         if (ex.getTransferId() != null) {
             pd.setProperty("transferId", ex.getTransferId());
         }

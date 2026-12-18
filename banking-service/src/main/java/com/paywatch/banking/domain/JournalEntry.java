@@ -5,6 +5,7 @@ import org.hibernate.annotations.Immutable;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -29,7 +30,7 @@ public class JournalEntry {
     private String correlationId;
 
     @Column(name = "created_at", nullable = false)
-    private Instant createdAt = Instant.now();
+    private Instant createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);   // Postgres stores microseconds
 
     @OneToMany(mappedBy = "entry", cascade = CascadeType.PERSIST)
     private List<JournalLine> lines = new ArrayList<>();

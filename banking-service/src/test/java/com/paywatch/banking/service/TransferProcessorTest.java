@@ -60,7 +60,7 @@ class TransferProcessorTest {
 
     private BusinessRejectionException rejection(String from, String to, String amount) {
         Throwable t = org.assertj.core.api.Assertions.catchThrowable(
-                () -> processor.process(from, to, new BigDecimal(amount), null));
+                () -> processor.process(from, to, new BigDecimal(amount), null, null, null));
         assertThat(t).isInstanceOf(BusinessRejectionException.class);
         return (BusinessRejectionException) t;
     }
@@ -70,7 +70,7 @@ class TransferProcessorTest {
         Account a = account(1, "ACC-1", "USD", "100.00");
         Account b = account(2, "ACC-2", "USD", "5.00");
 
-        Transfer t = processor.process("ACC-1", "ACC-2", new BigDecimal("40"), "rent");
+        Transfer t = processor.process("ACC-1", "ACC-2", new BigDecimal("40"), "rent", null, null);
 
         assertThat(t.getStatus()).isEqualTo(TransferStatus.COMPLETED);
         assertThat(t.getAmount()).isEqualByComparingTo("40.00");
@@ -90,7 +90,7 @@ class TransferProcessorTest {
         account(7, "ACC-HIGH", "USD", "100.00");
         account(3, "ACC-LOW", "USD", "100.00");
 
-        processor.process("ACC-HIGH", "ACC-LOW", new BigDecimal("1.00"), null);
+        processor.process("ACC-HIGH", "ACC-LOW", new BigDecimal("1.00"), null, null, null);
 
         InOrder order = inOrder(accounts);
         order.verify(accounts).findByIdForUpdate(3L);
@@ -115,7 +115,7 @@ class TransferProcessorTest {
         Account a = account(1, "ACC-1", "USD", "10.00");
         account(2, "ACC-2", "USD", "0.00");
 
-        processor.process("ACC-1", "ACC-2", new BigDecimal("10.00"), null);
+        processor.process("ACC-1", "ACC-2", new BigDecimal("10.00"), null, null, null);
 
         assertThat(a.getBalance()).isEqualByComparingTo("0.00");
     }
@@ -165,7 +165,7 @@ class TransferProcessorTest {
         account(2, "ACC-2", "USD", "10.00");
         when(ledger.postEntry(any(), any(), any())).thenThrow(new IllegalStateException("db down"));
 
-        assertThatThrownBy(() -> processor.process("ACC-1", "ACC-2", new BigDecimal("5.00"), null))
+        assertThatThrownBy(() -> processor.process("ACC-1", "ACC-2", new BigDecimal("5.00"), null, null, null))
                 .isInstanceOf(IllegalStateException.class);
     }
 }

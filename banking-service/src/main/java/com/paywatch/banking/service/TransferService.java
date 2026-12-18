@@ -3,6 +3,7 @@ package com.paywatch.banking.service;
 import com.paywatch.banking.domain.Transfer;
 import com.paywatch.banking.dto.TransferRequest;
 import com.paywatch.banking.exception.BusinessRejectionException;
+import com.paywatch.banking.exception.DuplicateIdempotencyKeyException;
 import com.paywatch.banking.exception.OperationFailedException;
 import com.paywatch.banking.exception.RejectReason;
 import com.paywatch.banking.logging.TransactionEventLogger;
@@ -36,16 +37,25 @@ public class TransferService {
         this.txEvents = txEvents;
     }
 
+    /** Transfer without an idempotency key (used by tests and internal callers). */
     public Transfer transfer(TransferRequest request) {
+        return transfer(request, null, null);
+    }
+
+    /**
+     * @throws DuplicateIdempotencyKeyException if another row already owns the key (everything was rolled back)
+     */
+    public Transfer transfer(TransferRequest request, String idempotencyKey, String requestHash) {
         String from = request.fromAccount();
         String to = request.toAccount();
         BigDecimal amount = request.amount();
         long start = System.nanoTime();
 
-        log.info("event=TRANSFER_REQUESTED from={} to={} amount={}", from, to, amount.toPlainString());
+        log.info("event=TRANSFER_REQUESTED from={} to={} amount={} idempotencyKey={}",
+                from, to, amount.toPlainString(), idempotencyKey);
         txEvents.log("TRANSFER_REQUESTED", from, to, amount, "REQUESTED", null, null);
         try {
-            Transfer done = processor.process(from, to, amount, request.note());
+            Transfer done = processor.process(from, to, amount, request.note(), idempotencyKey, requestHash);
             long ms = elapsedMs(start);
             log.info("event=TRANSFER_COMPLETED transferId={} journalEntryId={} durationMs={}",
                     done.getId(), done.getJournalEntryId(), ms);
@@ -55,17 +65,24 @@ public class TransferService {
         } catch (BusinessRejectionException e) {
             long ms = elapsedMs(start);
             String reason = e.getReason() + ": " + e.getMessage();
-            Long attemptId = saveAttempt(true, request, reason);
+            Long attemptId = saveAttempt(true, request, reason, idempotencyKey, requestHash);
             e.setTransferId(attemptId);
             log.warn("event=TRANSFER_REJECTED transferId={} from={} to={} amount={} reason={}",
                     attemptId, from, to, amount.toPlainString(), reason);
             txEvents.log("TRANSFER_REJECTED", from, to, amount, "REJECTED", reason, ms);
             throw e;
 
+        } catch (DuplicateIdempotencyKeyException e) {
+            throw logDuplicate(e, from, to, amount, start);
+
         } catch (RuntimeException e) {
+            if (DuplicateIdempotencyKeyException.isCausedBy(e)) {
+                // Not a failure: an identical request already owns the key. Our transaction rolled back.
+                throw logDuplicate(new DuplicateIdempotencyKeyException(idempotencyKey, e), from, to, amount, start);
+            }
             long ms = elapsedMs(start);
             String reason = "INTERNAL_ERROR: " + e.getClass().getSimpleName();
-            Long attemptId = saveAttempt(false, request, reason);
+            Long attemptId = saveAttempt(false, request, reason, idempotencyKey, requestHash);
             log.error("event=TRANSFER_FAILED transferId={} from={} to={} amount={} transactionRolledBack=true",
                     attemptId, from, to, amount.toPlainString(), e);
             txEvents.log("TRANSFER_FAILED", from, to, amount, "FAILED", reason, ms);
@@ -78,14 +95,29 @@ public class TransferService {
                 new BusinessRejectionException(RejectReason.TRANSFER_NOT_FOUND, "Transfer " + id + " not found"));
     }
 
-    /** Saves the attempt row; if even that fails we log it but still report the original problem. */
-    private Long saveAttempt(boolean rejected, TransferRequest r, String reason) {
+    private DuplicateIdempotencyKeyException logDuplicate(DuplicateIdempotencyKeyException e, String from, String to,
+                                                          BigDecimal amount, long start) {
+        long ms = elapsedMs(start);
+        log.warn("event=TRANSFER_DUPLICATE_KEY from={} to={} amount={} transactionRolledBack=true",
+                from, to, amount.toPlainString());
+        txEvents.log("TRANSFER_DUPLICATE_KEY", from, to, amount, "DUPLICATE", "IDEMPOTENCY_KEY_ALREADY_USED", ms);
+        return e;
+    }
+
+    /**
+     * Saves the attempt row. If that fails we log it but still report the original problem,
+     * except for a duplicate idempotency key, which the caller must know about.
+     */
+    private Long saveAttempt(boolean rejected, TransferRequest r, String reason, String key, String hash) {
         try {
             Transfer saved = rejected
-                    ? recorder.recordRejected(r.fromAccount(), r.toAccount(), r.amount(), r.note(), reason)
-                    : recorder.recordFailed(r.fromAccount(), r.toAccount(), r.amount(), r.note(), reason);
+                    ? recorder.recordRejected(r.fromAccount(), r.toAccount(), r.amount(), r.note(), reason, key, hash)
+                    : recorder.recordFailed(r.fromAccount(), r.toAccount(), r.amount(), r.note(), reason, key, hash);
             return saved.getId();
         } catch (RuntimeException recordingError) {
+            if (DuplicateIdempotencyKeyException.isCausedBy(recordingError)) {
+                throw new DuplicateIdempotencyKeyException(key, recordingError);
+            }
             log.error("event=TRANSFER_ATTEMPT_NOT_RECORDED reason={}", recordingError.toString());
             return null;
         }
