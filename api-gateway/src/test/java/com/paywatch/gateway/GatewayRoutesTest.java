@@ -33,6 +33,12 @@ class GatewayRoutesTest {
     int port;
     @Autowired
     WebTestClient client;
+
+    /** Every request carries an admin token (the gateway refuses anything else); the auth tests build their own requests. */
+    @org.junit.jupiter.api.BeforeEach
+    void signedIn() {
+        client = client.mutate().defaultHeader("Authorization", com.paywatch.gateway.support.TestTokens.bearer(com.paywatch.gateway.support.TestTokens.admin())).build();
+    }
     @Autowired
     ReactiveStringRedisTemplate redis;
 
@@ -155,13 +161,14 @@ class GatewayRoutesTest {
 
     @Test
     void idempotencyKeyAndOtherHeadersArriveUntouched() throws Exception {
-        client.post().uri("/api/v1/transfers").contentType(MediaType.APPLICATION_JSON)
-                .header("Idempotency-Key", "key-123").header("X-Custom", "hello").header("Authorization", "Bearer abc")
+        String token = com.paywatch.gateway.support.TestTokens.customer(7);   // a client without the default admin header
+        realClient().post().uri("/api/v1/transfers").contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", "key-123").header("X-Custom", "hello").header("Authorization", "Bearer " + token)
                 .bodyValue("{}").exchange().expectStatus().isOk();
         RecordedRequest seen = lastBankingRequest();
         assertThat(seen.getHeader("Idempotency-Key")).isEqualTo("key-123");
         assertThat(seen.getHeader("X-Custom")).isEqualTo("hello");
-        assertThat(seen.getHeader("Authorization")).isEqualTo("Bearer abc");
+        assertThat(seen.getHeader("Authorization")).isEqualTo("Bearer " + token);   // forwarded unchanged: banking checks it again
     }
 
     @Test
@@ -186,6 +193,7 @@ class GatewayRoutesTest {
     @Test
     void theBrowserMayReadTheReplayRetryAfterAndCorrelationHeaders() {
         realClient().get().uri("/api/v1/customers/1")
+                .header("Authorization", com.paywatch.gateway.support.TestTokens.bearer(com.paywatch.gateway.support.TestTokens.admin()))
                 .header("Origin", "http://localhost:3001")
                 .exchange()
                 .expectStatus().isOk()

@@ -18,6 +18,7 @@ const BY_REASON: Record<string, string> = {
   INVALID_AMOUNT: 'Please enter an amount above zero with at most two decimal places.',
   ACCOUNT_NOT_ACTIVE: 'One of the accounts cannot be used for payments right now.',
   CURRENCY_MISMATCH: 'These two accounts use different currencies, so this payment is not possible.',
+  ACCESS_DENIED: 'You are not allowed to send money from this account.',
 };
 
 export function paymentProgressText(p: Progress): string {
@@ -29,6 +30,11 @@ export function paymentProgressText(p: Progress): string {
 /** The result of a payment that did NOT succeed, as a customer-friendly message. */
 export function friendlyFailure(outcome: Exclude<TransferOutcome, { kind: 'success' }>): Friendly {
   switch (outcome.kind) {
+    case 'unauthorized':
+      return {
+        tone: 'warn', title: 'Please sign in again', canTryAgain: false,
+        text: 'Your session has expired. Please sign in again. No money was taken for this payment.',
+      };
     case 'rate-limited':
       return {
         tone: 'warn', title: 'Please slow down', canTryAgain: false,

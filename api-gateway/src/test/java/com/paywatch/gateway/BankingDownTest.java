@@ -27,6 +27,12 @@ class BankingDownTest {
     @Autowired
     WebTestClient client;
 
+    /** Every request carries an admin token (the gateway refuses anything else); the auth tests build their own requests. */
+    @org.junit.jupiter.api.BeforeEach
+    void signedIn() {
+        client = client.mutate().defaultHeader("Authorization", com.paywatch.gateway.support.TestTokens.bearer(com.paywatch.gateway.support.TestTokens.admin())).build();
+    }
+
     @Test
     void bankingDownGives503ProblemDetailWithCorrelationId() {
         client.post().uri("/api/v1/transfers").contentType(MediaType.APPLICATION_JSON)

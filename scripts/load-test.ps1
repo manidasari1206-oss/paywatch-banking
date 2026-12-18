@@ -15,8 +15,13 @@
 
   Both accounts must exist and the source account(s) need enough balance: hotspot needs Total * Amount in PairA.
 
+  Login: since Step 9 every call needs a token. The script signs in as 'admin' (admin may send from any account)
+  with the password in the environment variable PAYWATCH_ADMIN_PASSWORD (the value you set in infra/.env).
+  The password is never stored in this file and never printed.
+
 .EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File C:\paywatch\scripts\load-test.ps1 -Mode mixed -Total 200 -Concurrency 10
+  $env:PAYWATCH_ADMIN_PASSWORD = '<the value from infra/.env>'
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\load-test.ps1 -Mode mixed -Total 200 -Concurrency 10
 #>
 [CmdletBinding()]
 param(
@@ -38,8 +43,17 @@ if ($Total -lt 1 -or $Concurrency -lt 1) { throw 'Total and Concurrency must be 
 if ($Concurrency -gt $Total) { $Concurrency = $Total }
 $BaseUrl = $BaseUrl.TrimEnd('/')
 
+$adminPassword = $env:PAYWATCH_ADMIN_PASSWORD
+if (-not $adminPassword) { throw 'Set the environment variable PAYWATCH_ADMIN_PASSWORD (the admin password from infra/.env) first.' }
+try {
+    $loginJson = @{ username = 'admin'; password = $adminPassword } | ConvertTo-Json -Compress
+    $Token = (Invoke-RestMethod -Uri "$BaseUrl/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $loginJson -TimeoutSec 10).token
+} catch {
+    throw "Login as admin failed at $BaseUrl : $($_.Exception.Message). Is PAYWATCH_ADMIN_PASSWORD the value banking-service was started with?"
+}
+
 function Get-Balance([string]$account) {
-    (Invoke-RestMethod -Uri "$BaseUrl/api/v1/accounts/$account" -Method Get -TimeoutSec 10).balance
+    (Invoke-RestMethod -Uri "$BaseUrl/api/v1/accounts/$account" -Method Get -Headers @{ Authorization = "Bearer $Token" } -TimeoutSec 10).balance
 }
 
 # .NET Framework allows only 2 connections per host by default, which would silently cap the concurrency
@@ -60,7 +74,7 @@ Write-Host ("Balances before: {0}={1}  {2}={3}  sum={4}" -f $PairA, $balanceABef
 
 # ---- the work each runspace does ----
 $worker = {
-    param($jobs, $results, $baseUrl, $timeoutSec, $mode, $a, $b, $amountText)
+    param($jobs, $results, $baseUrl, $timeoutSec, $mode, $a, $b, $amountText, $token)
     Add-Type -AssemblyName System.Net.Http
     $handler = New-Object System.Net.Http.HttpClientHandler
     $handler.UseProxy = $false
@@ -73,6 +87,7 @@ $worker = {
         $json = '{"fromAccount":"' + $from + '","toAccount":"' + $to + '","amount":' + $amountText + '}'
         $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, $url)
         $request.Content = New-Object System.Net.Http.StringContent($json, [System.Text.Encoding]::UTF8, 'application/json')
+        [void]$request.Headers.TryAddWithoutValidation('Authorization', "Bearer $token")
         [void]$request.Headers.TryAddWithoutValidation('Idempotency-Key', [guid]::NewGuid().ToString())
         [void]$request.Headers.TryAddWithoutValidation('X-Correlation-Id', "load-$n")
 
@@ -116,7 +131,7 @@ $startTicks = [DateTime]::UtcNow.Ticks
 for ($i = 0; $i -lt $Concurrency; $i++) {
     $ps = [powershell]::Create()
     $ps.RunspacePool = $pool
-    [void]$ps.AddScript($worker).AddArgument($jobs).AddArgument($results).AddArgument($BaseUrl).AddArgument($TimeoutSec).AddArgument($Mode).AddArgument($PairA).AddArgument($PairB).AddArgument($amountText)
+    [void]$ps.AddScript($worker).AddArgument($jobs).AddArgument($results).AddArgument($BaseUrl).AddArgument($TimeoutSec).AddArgument($Mode).AddArgument($PairA).AddArgument($PairB).AddArgument($amountText).AddArgument($Token)
     $workers += [pscustomobject]@{ Shell = $ps; Handle = $ps.BeginInvoke() }
 }
 

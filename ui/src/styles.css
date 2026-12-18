@@ -179,3 +179,14 @@ ul.plain { list-style: none; padding: 0; margin: .3rem 0; }
 .dots { display: flex; gap: .4rem; } .dot-btn { width: 14px; height: 14px; padding: 0; border-radius: 50%; border: 2px solid var(--accent); background: transparent; }
 .dot-btn.on { background: var(--accent); }
 @media (max-width: 640px) { .calc { grid-template-columns: 1fr; } }
+
+/* Step 9B: sign-in form, confirm/receipt recipient, admin forms */
+.signin-card input { width: 100%; }
+.confirm-recipient { font-size: 1.05rem; margin: 0 0 .4rem; }
+.receipt-to { margin: 0 0 .4rem; }
+.admin-forms { display: grid; gap: 1rem; margin: 1rem 0; }
+.form-row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+.form-row label { flex: 1 1 12rem; }
+.ok-text { color: var(--ok); }
+.account-actions { margin: .75rem 0 0; }
+.account-actions .muted { margin: .4rem 0 0; }

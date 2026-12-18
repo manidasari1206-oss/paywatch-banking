@@ -35,10 +35,25 @@ spring:
               - http://localhost:5173
               - http://localhost:3001
             allowed-methods: [GET, POST, OPTIONS]
-            allowed-headers: "*"         # includes Idempotency-Key and X-Correlation-Id
+            allowed-headers: ["*", Authorization]   # includes Idempotency-Key and X-Correlation-Id; Authorization listed on its own because a browser does not accept "*" for it
             exposed-headers: [X-Correlation-Id, Retry-After, Idempotent-Replay, X-RateLimit-Remaining, X-RateLimit-Burst-Capacity]
             max-age: 3600
       routes:
+        # Login: public (see JwtAuthGlobalFilter) but with its own, stricter limit per IP to slow down password guessing.
+        - id: banking-auth
+          uri: ${gateway.targets.banking}
+          predicates:
+            - Path=/api/v1/auth/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                rate-limiter: "#{@loginRateLimiter}"
+                key-resolver: "#{@ipKeyResolver}"
+            - name: CircuitBreaker
+              args:
+                name: banking
+                fallbackUri: forward:/fallback/banking
+
         # POST /transfers moves money: its own, stricter rate limit. It must come before the general banking route.
         - id: banking-transfer-create
           uri: ${gateway.targets.banking}
@@ -105,6 +120,9 @@ gateway:
     reads:
       replenish-rate: 20
       burst-capacity: 40
+    login:
+      replenish-rate: 5
+      burst-capacity: 10
   circuit-breaker:
     sliding-window-size: 10
     minimum-calls: 5
@@ -136,3 +154,9 @@ management:
   endpoint:
     health:
       show-details: always
+
+paywatch:
+  jwt:
+    # Same secret as banking-service (HS256, at least 32 bytes). Empty = built-in development key; the docker profile
+    # refuses to start without it. The gateway only checks tokens, banking-service issues them.
+    secret: ${PAYWATCH_JWT_SECRET:}

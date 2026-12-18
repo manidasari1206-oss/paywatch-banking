@@ -71,3 +71,14 @@ springdoc:
     path: /swagger-ui.html
 
 # Log levels are set in logback-spring.xml. Use the "debug-sql" profile for SQL/transaction logs.
+
+paywatch:
+  jwt:
+    # HS256 signing key, at least 32 bytes, SAME value as the gateway. Empty = a built-in development key (local profile
+    # only: the docker profile refuses to start without it). 30-minute tokens.
+    secret: ${PAYWATCH_JWT_SECRET:}
+    ttl-seconds: 1800
+  seed:
+    # Passwords of the users created at startup (admin, and one per customer that has none). Empty = nobody is created.
+    admin-password: ${PAYWATCH_ADMIN_PASSWORD:}
+    demo-password: ${PAYWATCH_DEMO_PASSWORD:}

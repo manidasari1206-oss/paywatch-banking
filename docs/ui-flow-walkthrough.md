@@ -4,7 +4,16 @@ This document follows each button and page action of the web UI through the whol
 documentation: nothing in the code was changed to write it.
 
 **Line numbers** are exact for the code as it was when this file was written (end of Step 8b-B). If you edit a file the
-numbers drift; the method and class names stay valid. Paths are relative to `C:\paywatch`.
+numbers drift; the method and class names stay valid. Paths are relative to the repository root.
+
+> **Authentication (Steps 9A + 9B):** every call below, except `POST /api/v1/auth/login`, carries `Authorization: Bearer <token>`
+> (`ui/src/auth/session.ts` `authHeaders()`, spread into the fetch in `api/client.ts` and `api/transfer.ts`). The gateway checks it first
+> (`api-gateway/…/security/JwtAuthGlobalFilter.java`, before the rate limiter), banking checks it again (`banking-service/…/security/JwtAuthFilter.java`)
+> and then applies the ownership rules (`AccessPolicy`) inside the controllers. A 401 on any call ends the session and shows the sign-in page.
+> The tables and chains below describe the business flow; the token check is an extra hop at the start of each row.
+> See [security.md](security.md). **Line numbers:** rows and hops touched in Step 9B (sign-in, Open account buttons, the shared api hops, the
+> Send money handlers, the gateway route lines) were refreshed; other numbers in the files that changed (`SendMoneyPage.tsx`,
+> `DashboardPage.tsx`, `AccountsAdminPage.tsx`, the banking controllers) may be a few lines off, the method names are right.
 
 ## 1. The chain every API call follows
 
@@ -36,10 +45,10 @@ React component (handler)
 
 | Route id | Lines | Matches | Target | Filters |
 |---|---|---|---|---|
-| `banking-transfer-create` | `43-58` | `POST,OPTIONS /api/v1/transfers` | banking `:8081` | RequestRateLimiter (transfers bucket: 2/s, burst 5, `:103-104`), CircuitBreaker `banking` → `forward:/fallback/banking` |
-| `banking` | `63-75` | `/api/v1/customers/**`, `/accounts/**`, `/transfers/**`, `/ledger/**` | banking `:8081` | RequestRateLimiter (reads bucket: 20/s, burst 40, `:106-107`), CircuitBreaker |
-| `notification` | `77-85` | `/api/v1/notifications/**` | notification `:8082` (container: `lb://notification-service`) | RequestRateLimiter (reads) |
-| `reconciliation` | `89-97` | exactly `/api/v1/reconciliation/run`, `/runs`, `/discrepancies` | reconciliation `:8083` | RequestRateLimiter (reads) |
+| `banking-transfer-create` | `58-73` | `POST,OPTIONS /api/v1/transfers` | banking `:8081` | RequestRateLimiter (transfers bucket: 2/s, burst 5, `:118-119`), CircuitBreaker `banking` → `forward:/fallback/banking` |
+| `banking` | `78-90` | `/api/v1/customers/**`, `/accounts/**`, `/transfers/**`, `/ledger/**` | banking `:8081` | RequestRateLimiter (reads bucket: 20/s, burst 40, `:121-122`), CircuitBreaker |
+| `notification` | `92-100` | `/api/v1/notifications/**` | notification `:8082` (container: `lb://notification-service`) | RequestRateLimiter (reads) |
+| `reconciliation` | `104-112` | exactly `/api/v1/reconciliation/run`, `/runs`, `/discrepancies` | reconciliation `:8083` | RequestRateLimiter (reads) |
 
 Banking's internal `/api/v1/reconciliation/transfers` and `/ledger-summary` match no route, so the gateway answers 404.
 The reconciliation-service reaches them directly (service to service, not through the gateway).
@@ -56,9 +65,10 @@ Customer-area actions come first, then the admin area. "Svc" = the service class
 
 | Button / action | Component and handler | API | Gateway route | Target controller.method | Svc → Repo | Main log events |
 |---|---|---|---|---|---|---|
-| **Sign-in page: customer dropdown fills** | `SignInPage.tsx:13` `useApi` | `GET /api/v1/customers?size=100` | `banking` (`yml:63-75`) | banking `CustomerController.list` (`web/CustomerController.java:36-40`) | `CustomerService.list` (`service/CustomerService.java:45-48`) → `CustomerRepository.findAll(Pageable)` (Spring Data) | `GATEWAY_REQUEST route=banking`, `HTTP_REQUEST` |
-| **Sign in** button | `SignInPage.tsx:16-27` `submit` → `AuthContext.tsx:14` `signIn` → `session.ts:25` `saveSession` | *No API* (sessionStorage only) | – | – | – | none |
-| **Sign out** | `App.tsx:88` → `AuthContext.tsx:15` `signOut` → `session.ts:29` `clearSession` | *No API* | – | – | – | none |
+| **Sign-in page opens** | `SignInPage.tsx:42-69` `SignInPage` (form: `SignInForm`, `:15-37`) | *No API* (the old customer dropdown call was removed in Step 9B) | – | – | – | none |
+| **Sign in** button (username + password) | `SignInPage.tsx:48` `submit` → `auth/login.ts:36` `login` → `api/client.ts:70` `api.post` → on success `AuthContext.tsx:14` `signIn` → `session.ts:42` `saveSession` (token, role, customerId, displayName, expiresAt in sessionStorage), then `#/<role home>` | `POST /api/v1/auth/login` `{username,password}`, NO token. 401 → "Wrong username or password" (never says which) | `banking-auth` (`yml:43-55`, login bucket 5/s burst 10, `JwtAuthGlobalFilter.java:62` lets `POST /api/v1/auth/login` through) | banking `AuthController.login` (`web/AuthController.java:23-26`) | `AuthService.login` (`service/AuthService.java:43`) → `AppUserRepository.findByUsername`, BCrypt check, `JwtService.issue` (`security/JwtService.java:65`) | `LOGIN_SUCCESS userId= role=` (`AuthService.java:56`) or `LOGIN_FAILED username=` (`:49`, WARN, same answer for unknown user and wrong password) |
+| **Sign out** | `App.tsx:88` → `AuthContext.tsx:15` `signOut` → `session.ts:46` `clearSession` | *No API* (there is no server-side logout: the token stays valid until it expires, see security.md) | – | – | – | none |
+| **Session ends by itself** (token expired / any call answered 401) | `api/client.ts:59` or `api/transfer.ts:91` → `session.ts:60` `endSession` (clears the session, leaves the note) → `AuthContext.tsx` listener and expiry timer → sign-in page shows "Your session has expired. Please sign in again." | *No API* (reaction to a 401 from the gateway `JwtAuthGlobalFilter.java:62` or banking `JwtAuthFilter.java:63`) | – | – | – | `GATEWAY_AUTH_REJECTED` (gateway `:108`) / `ACCESS_DENIED userId=- reason=` (banking `JwtAuthFilter.java:85`) |
 | **Light/dark toggle** | `App.tsx:60` → `theme.ts` `applyTheme` | *No API* (localStorage) | – | – | – | none |
 | **Navigation links** | `App.tsx` nav; hash change → `resolveRoute` (`auth/routes.ts:14`) | *No API* (role decides which pages open) | – | – | – | none |
 
@@ -66,21 +76,22 @@ Customer-area actions come first, then the admin area. "Svc" = the service class
 
 | Button / action | Component and handler | API | Gateway route | Target controller.method | Svc → Repo | Main log events |
 |---|---|---|---|---|---|---|
-| **Dashboard loads**: name | `DashboardPage.tsx:60` `useApi` | `GET /api/v1/customers/{id}` | `banking` | `CustomerController.get` (`:48-51`) | `CustomerService.get` (`:50-54`) → `CustomerRepository.findById` | `GATEWAY_REQUEST`, `HTTP_REQUEST` |
-| Dashboard: accounts and balances | `DashboardPage.tsx:61` | `GET /api/v1/customers/{id}/accounts` | `banking` | `CustomerController.accountsOf` (`:43-46`) | `AccountService.forCustomer` (`service/AccountService.java:50-56`) → `AccountRepository.findByCustomerIdOrderById` (`repository/AccountRepository.java:17`) | same |
-| Dashboard: recent activity | `DashboardPage.tsx:23` `useApiMany` (one call per account) | `GET /api/v1/accounts/{n}/statement?page=0&size=5` | `banking` | `AccountController.statement` (`web/AccountController.java:41-47`) | `AccountService.statement` (`:58-63`) → `JournalLineRepository.findStatement` (`repository/JournalLineRepository.java:15-23`) | same |
+| **Dashboard loads**: name | `DashboardPage.tsx:63` `useApi` | `GET /api/v1/customers/{id}` | `banking` | `CustomerController.get` (`:48-51`) | `CustomerService.get` (`:50-54`) → `CustomerRepository.findById` | `GATEWAY_REQUEST`, `HTTP_REQUEST` |
+| Dashboard: accounts and balances | `DashboardPage.tsx:64` | `GET /api/v1/customers/{id}/accounts` | `banking` | `CustomerController.accountsOf` (`:43-46`) | `AccountService.forCustomer` (`service/AccountService.java:50-56`) → `AccountRepository.findByCustomerIdOrderById` (`repository/AccountRepository.java:17`) | same |
+| Dashboard: recent activity | `DashboardPage.tsx:26` `useApiMany` (one call per account) | `GET /api/v1/accounts/{n}/statement?page=0&size=5` | `banking` | `AccountController.statement` (`web/AccountController.java:41-47`) | `AccountService.statement` (`:58-63`) → `JournalLineRepository.findStatement` (`repository/JournalLineRepository.java:15-23`) | same |
 | **Quick tiles** (Send money, Statements, Loans, Deposits, Offers) | `DashboardPage.tsx` `TILES` → plain `href="#/customer/…"` | *No API* | – | – | – | none |
-| **Notification bell** (open/close) | `NotificationBell.tsx:33` `onClick` (`:22` effect reloads when opened) | `GET /api/v1/customers/{id}/accounts` (`:10`), then `GET /api/v1/notifications?account={n}&status=SENT&limit=10` (`:14`, one per account) | `banking`, then `notification` (`yml:77-85`) | `CustomerController.accountsOf`; notification `NotificationController.list` (`web/NotificationController.java:26-32`) | `NotificationQueryService.forAccount` (`:23-24`) → `NotificationRepository.findByAccount` (`repository/NotificationRepository.java:43-60`) | `HTTP_REQUEST` in notification-service |
+| **Notification bell** (open/close) | `NotificationBell.tsx:33` `onClick` (`:22` effect reloads when opened) | `GET /api/v1/customers/{id}/accounts` (`:10`), then `GET /api/v1/notifications?account={n}&status=SENT&limit=10` (`:14`, one per account) | `banking`, then `notification` (`yml:92-100`) | `CustomerController.accountsOf`; notification `NotificationController.list` (`web/NotificationController.java:26-32`) | `NotificationQueryService.forAccount` (`:23-24`) → `NotificationRepository.findByAccount` (`repository/NotificationRepository.java:43-60`) | `HTTP_REQUEST` in notification-service |
+| **Open another account** (dashboard, customer) | `DashboardPage.tsx:110` `OpenAnotherAccount`, handler `open` (`:114`) → `customer/openAccount.ts` `openOwnAccount` → `api.post`. Body is only `{currency}`: no deposit field. Then the accounts reload. Text: "A new account starts with a zero balance." | `POST /api/v1/customers/{customerId}/accounts` `{currency}` | `banking` (`yml:78-90`) | `CustomerController.openAccount` (`web/CustomerController.java:73-95`; `access.requireCustomer(id)` at `:76`: a customer may only open for themself, `initialDeposit` from a customer = 403) | `AccountService.open` (`service/AccountService.java:34`) → `AccountRepository.nextAccountSequence`, `save` | `ACCOUNT_OPENED account= customerId= currency=` (`:40`) |
 | **Send money: from-account list** | `SendMoneyPage.tsx:26` `useApi` | `GET /api/v1/customers/{id}/accounts` | `banking` | `CustomerController.accountsOf` | as above | as above |
-| **Review payment** (submit) | form `SendMoneyPage.tsx:123` → `review` (`:55-79`); recipient check at `:65` | `GET /api/v1/accounts/{toAccount}` (404 → "could not find that account") | `banking` | `AccountController.get` (`:29-32`) | `AccountService.get` (`:44-47`) → `AccountRepository.findByAccountNumber` (`:14`) | `HTTP_REQUEST` (status 200/404) |
+| **Review payment** (submit) | form `SendMoneyPage.tsx` → `review` (`:56-83`); recipient check at `:68` | `GET /api/v1/accounts/{toAccount}` (404 → "could not find that account"). Since Step 9B the answer is the full account for your own accounts, or only `{accountNumber, holderName, currency}` (no balance) for someone else's: `customer/recipient.ts` `recipientName` takes the holder name for "Sending to <name>" | `banking` | `AccountController.get` (`:29-32`) | `AccountService.get` (`:44-47`) → `AccountRepository.findByAccountNumber` (`:14`) | `HTTP_REQUEST` (status 200/404) |
 | Saved-payee chip / × | `SendMoneyPage.tsx:138` (fills "To"), `:139` (`removePayee`) | *No API* (localStorage, `customer/payees.ts`) | – | – | – | none |
-| **Confirm and send** | `SendParts.tsx:21` `onConfirm` → `SendMoneyPage.tsx:106` `confirm` (creates the key) → `:81` `send` → `api/transfer.ts:43` `submitTransfer`, POST at `:64` | `POST /api/v1/transfers` + header `Idempotency-Key`, body `{fromAccount,toAccount,amount,note}` | `banking-transfer-create` (`yml:43-58`) | `TransferController.create` (`web/TransferController.java:65-87`) | `IdempotentTransferHandler.submit` → `TransferService.transfer` → `TransferProcessor.process` → `LedgerService.postEntry`, `AccountRepository`, `TransferRepository.save`, `OutboxWriter.transferCompleted` (see 3.1) | see 3.1 |
-| After success: balance after | `SendMoneyPage.tsx:100` | `GET /api/v1/accounts/{from}` | `banking` | `AccountController.get` | `AccountService.get` | `HTTP_REQUEST` |
+| **Confirm and send** | `SendParts.tsx:21` `onConfirm` → `SendMoneyPage.tsx:110` `confirm` (creates the key) → `:85` `send` → `api/transfer.ts:46` `submitTransfer`, POST at `:68` | `POST /api/v1/transfers` + header `Idempotency-Key`, body `{fromAccount,toAccount,amount,note}` | `banking-transfer-create` (`yml:58-73`) | `TransferController.create` (`web/TransferController.java:65-87`) | `IdempotentTransferHandler.submit` → `TransferService.transfer` → `TransferProcessor.process` → `LedgerService.postEntry`, `AccountRepository`, `TransferRepository.save`, `OutboxWriter.transferCompleted` (see 3.1) | see 3.1 |
+| After success: balance after | `SendMoneyPage.tsx:104` | `GET /api/v1/accounts/{from}` | `banking` | `AccountController.get` | `AccountService.get` | `HTTP_REQUEST` |
 | **Change details** | `SendParts.tsx:22` `onBack` → `setStep('form')` | *No API* | – | – | – | none |
-| **Try again** (after "could not confirm" / "still processing") | `SendMoneyPage.tsx:190` → `send(click)` with the SAME saved key | `POST /api/v1/transfers` (same key, same body) | `banking-transfer-create` | `TransferController.create` | replay path: `IdempotencyStore.claim` / `answerFromRedis` (3.1) | `IDEMPOTENT_REPLAY` |
-| **Back to the form** (after an error) | `SendMoneyPage.tsx:191` | *No API* | – | – | – | none |
+| **Try again** (after "could not confirm" / "still processing") | `SendMoneyPage.tsx:194` → `send(click)` with the SAME saved key | `POST /api/v1/transfers` (same key, same body) | `banking-transfer-create` | `TransferController.create` | replay path: `IdempotencyStore.claim` / `answerFromRedis` (3.1) | `IDEMPOTENT_REPLAY` |
+| **Back to the form** (after an error) | `SendMoneyPage.tsx:195` | *No API* | – | – | – | none |
 | **Download / print receipt** | `SendParts.tsx:60` `onPrint` → `SendMoneyPage.tsx` `window.print()`; print CSS in `styles.css` (`@media print`) | *No API* | – | – | – | none |
-| **Done** | `SendParts.tsx:61` `onDone` → `SendMoneyPage.tsx:112` `reset` | *No API* | – | – | – | none |
+| **Done** | `SendParts.tsx` `onDone` → `SendMoneyPage.tsx:116` `reset` | *No API* | – | – | – | none |
 | **Statements: account picker** | `StatementsPage.tsx:85` `onChange` (account list loaded at `:72`) | `GET /api/v1/customers/{id}/accounts`, then (3.3) | `banking` | `CustomerController.accountsOf` | as above | as above |
 | Statements: lines | `StatementsPage.tsx:12-13` `useApi` | `GET /api/v1/accounts/{n}/statement?page=0&size=100` | `banking` | `AccountController.statement` | see 3.3 | see 3.3 |
 | Statements: search / type / from / to | `StatementsPage.tsx:34-43` `set(...)` → `statement.ts` `applyFilters` | *No API* (filters the 100 loaded lines) | – | – | – | none |
@@ -92,9 +103,9 @@ Customer-area actions come first, then the admin area. "Svc" = the service class
 
 | Button / action | Component and handler | API | Gateway route | Target controller.method | Svc → Repo | Main log events |
 |---|---|---|---|---|---|---|
-| **Overview loads** | `OverviewPage.tsx:11-13` | `GET /api/v1/reconciliation/runs?limit=30`; `GET /api/v1/reconciliation/discrepancies?status=OPEN&limit=500`; `GET /api/v1/transfers?page=0&size=100` | `reconciliation` (`yml:89-97`) ×2, `banking` | recon `ReconciliationController.runs` (`:43-46`), `.discrepancies` (`:48-52`); banking `TransferController.list` (`web/TransferController.java:90-97`) | `ReconRunRepository.findRecent` (`:75-77`); `DiscrepancyRepository.find` (`:69-74`); `TransferQueryService.list` (`service/TransferQueryService.java:26-34`) → `TransferRepository.findAll/findByStatus/findByAccount…` (`repository/TransferRepository.java:25-31`) | `HTTP_REQUEST` in each service |
+| **Overview loads** | `OverviewPage.tsx:11-13` | `GET /api/v1/reconciliation/runs?limit=30`; `GET /api/v1/reconciliation/discrepancies?status=OPEN&limit=500`; `GET /api/v1/transfers?page=0&size=100` | `reconciliation` (`yml:104-112`) ×2, `banking` | recon `ReconciliationController.runs` (`:43-46`), `.discrepancies` (`:48-52`); banking `TransferController.list` (`web/TransferController.java:90-97`) | `ReconRunRepository.findRecent` (`:75-77`); `DiscrepancyRepository.find` (`:69-74`); `TransferQueryService.list` (`service/TransferQueryService.java:26-34`) → `TransferRepository.findAll/findByStatus/findByAccount…` (`repository/TransferRepository.java:25-31`) | `HTTP_REQUEST` in each service |
 | Overview **Refresh** | `OverviewPage.tsx:20` → the three `reload` functions | the three GETs again | same | same | same | same |
-| **Reconciliation: Run now** | `ReconciliationPage.tsx:41` → `run` (`:21-37`), POST at `:27` | `POST /api/v1/reconciliation/run` | `reconciliation` (`yml:89-97`) | `ReconciliationController.run` (`reconciliation-service/.../web/ReconciliationController.java:37-40`) | see 3.2 | `RECON_RUN_STARTED`, `RECON_MATCHED`, `RECON_DISCREPANCY_FOUND/RESOLVED`, `RECON_RUN_COMPLETED` / `RECON_RUN_FAILED` |
+| **Reconciliation: Run now** | `ReconciliationPage.tsx:41` → `run` (`:21-37`), POST at `:27` | `POST /api/v1/reconciliation/run` | `reconciliation` (`yml:104-112`) | `ReconciliationController.run` (`reconciliation-service/.../web/ReconciliationController.java:37-40`) | see 3.2 | `RECON_RUN_STARTED`, `RECON_MATCHED`, `RECON_DISCREPANCY_FOUND/RESOLVED`, `RECON_RUN_COMPLETED` / `RECON_RUN_FAILED` |
 | Reconciliation: runs table | `ReconciliationPage.tsx:86` | `GET /api/v1/reconciliation/runs?limit=20` | `reconciliation` | `ReconciliationController.runs` | `ReconRunRepository.findRecent` | `HTTP_REQUEST` |
 | Reconciliation: discrepancies | `ReconciliationPage.tsx:87-88` | `GET /api/v1/reconciliation/discrepancies?limit=200[&status=…]` | `reconciliation` | `ReconciliationController.discrepancies` | `DiscrepancyRepository.find` | `HTTP_REQUEST` |
 | Status filter / Type filter / **Refresh** | `ReconciliationPage.tsx:115` (status → new GET), `:119` (type → `adminLogic.filterDiscrepancies`, browser only, `:126`), `:122` (reload) | status and refresh: the GET above; type: *No API* | `reconciliation` | same | same | same |
@@ -104,9 +115,11 @@ Customer-area actions come first, then the admin area. "Svc" = the service class
 | Transfers: Jaeger / Loki links | `components/Meta.tsx` `CorrelationLinks` → `links.ts` | *No API* (opens Jaeger / Grafana in a new tab) | – | – | – | none |
 | **Notifications: Check account** | form `NotificationsMonitorPage.tsx:76` → `setSubmitted`; GETs at `:69-70` | `GET /api/v1/notifications?account=&status=SENT&limit=200` and `…status=SUPPRESSED…` | `notification` | `NotificationController.list` (`:26-32`) | `NotificationQueryService.forAccount` → `NotificationRepository.findByAccount` | `HTTP_REQUEST` (notification) |
 | Notifications: **Load counts for all accounts** | `NotificationsMonitorPage.tsx:45` → `loadAll` (`:25`) → `countsFor` (`:12-15`), one account at a time with a 120 ms pause | `GET /api/v1/customers?size=100`, `GET /api/v1/customers/{id}/accounts` per customer, then 2 notification GETs per account | `banking`, `notification` | `CustomerController.list`, `accountsOf`, `NotificationController.list` | as above | `HTTP_REQUEST` |
-| **Accounts: loads** | `AccountsAdminPage.tsx:13-16` | `GET /api/v1/customers?page=&size=10`; `GET /api/v1/customers/{id}/accounts` per customer; `GET /api/v1/reconciliation/discrepancies?status=OPEN&limit=500` (ledger check) | `banking`, `reconciliation` | `CustomerController.list`, `accountsOf`; recon `.discrepancies` | as above | `HTTP_REQUEST` |
-| Accounts: Refresh / Previous / Next / search | `AccountsAdminPage.tsx:38` (reload), `:64` / `:66` (page), `:37` (search, browser only) | reload and paging: the GETs above; search: *No API* | same | same | same | same |
-| **System: Check now** | `SystemPage.tsx:62` → `run` (`:40`) → `check` (`:16`), `fetch` at `:19` | four GETs through the gateway: `/api/v1/reconciliation/runs?limit=1`, `/api/v1/customers?size=1`, `/api/v1/notifications?account=ACC-0` and the first again | `reconciliation`, `banking`, `notification` | as above | as above | `HTTP_REQUEST` in each service |
+| **Add customer** (Accounts page, admin) | `AccountsAdminPage.tsx:21` `submit` (form `AddCustomerForm`) → `admin/accountAdmin.ts` `customerBody` (checks) → `createCustomer` → `api.post`; then the list reloads and jumps to the last page (`created`, `:126`). 409 → "A customer with this email already exists." | `POST /api/v1/customers` `{fullName,email,initialPassword}` | `banking` (`yml:78-90`) | `CustomerController.create` (`web/CustomerController.java:41-46`; `access.requireAdmin()` at `:43`) | `CustomerService.create` (`service/CustomerService.java:39`) → `CustomerRepository.save` + `AppUserRepository.save` (BCrypt hash) in ONE transaction | `CUSTOMER_CREATED customerId=` (`:49`); duplicate email → 409 (no event); a customer token → `ACCESS_DENIED reason=admin_only` |
+| **Open account** (row action, drawer, admin) | `AccountsAdminPage.tsx:153` button → `OpenAccountDrawer` (`:57-95`) `submit` (`:64`) → `accountAdmin.ts` `openAccountBody` (currency, optional `initialDeposit`) → `openAccount` → `api.post`; list reloads, all accounts of the customer still shown (one row each) | `POST /api/v1/customers/{id}/accounts` `{currency, initialDeposit?}` | `banking` (`yml:78-90`) | `CustomerController.openAccount` (`:73-95`; `requireAdmin()` for `initialDeposit` at `:79`) | `AccountService.open`; with a deposit also `DepositService.deposit` (`service/DepositService.java:49`: DR 1000 Cash, CR the account, balanced journal entry) | `ACCOUNT_OPENED`, and `DEPOSIT_REQUESTED` / `DEPOSIT_COMPLETED` when a deposit was given |
+| **Accounts: loads** | `AccountsAdminPage.tsx:104-107` | `GET /api/v1/customers?page=&size=10`; `GET /api/v1/customers/{id}/accounts` per customer; `GET /api/v1/reconciliation/discrepancies?status=OPEN&limit=500` (ledger check) | `banking`, `reconciliation` | `CustomerController.list`, `accountsOf`; recon `.discrepancies` | as above | `HTTP_REQUEST` |
+| Accounts: Refresh / Previous / Next / search | `AccountsAdminPage.tsx` Refresh (`refresh`, `:124`), Previous / Next (page state), search (browser only) | reload and paging: the GETs above; search: *No API* | same | same | same | same |
+| **System: Check now** | `SystemPage.tsx:62` → `run` (`:40`) → `check` (`:16`), `fetch` at `:20` (now with the Bearer token) | four GETs through the gateway: `/api/v1/reconciliation/runs?limit=1`, `/api/v1/customers?size=1`, `/api/v1/notifications?account=ACC-0` and the first again | `reconciliation`, `banking`, `notification` | as above | as above | `HTTP_REQUEST` in each service |
 | System: tool links | `SystemPage.tsx` `LINKS` (Grafana, Jaeger, Kafka UI, Prometheus alerts, gateway `/actuator/health`) | *No API* (opened in a new tab) | – | – | – | – |
 | Any **Try again** on an error box | `components/State.tsx:14` / `:42` → `reload` | repeats the failed GET | as the original | as the original | as the original | as the original |
 
@@ -125,26 +138,26 @@ Customer-area actions come first, then the admin area. "Svc" = the service class
 2. **`submitTransfer`** (`ui/src/api/transfer.ts`) sends the POST, and repeats it with the same key on 502/503/504, timeout or network error (max 3 attempts):
 
    ```ts
-   64  const res = await fetchFn(`${baseUrl}/api/v1/transfers`, {
-   65    method: 'POST',
-   66    // the SAME key on every attempt of this click
-   67    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'Idempotency-Key': key, ...authHeaders() },
-   68    body: JSON.stringify(request),
-   69    signal: controller.signal,
-   70  });
+   68  const res = await fetchFn(`${baseUrl}/api/v1/transfers`, {
+   69    method: 'POST',
+   70    // the SAME key on every attempt of this click
+   71    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'Idempotency-Key': key, ...authHeaders() },
+   72    body: JSON.stringify(request),
+   73    signal: controller.signal,
+   74  });
    ```
 3. **Gateway**: `CorrelationIdWebFilter` (`:51-68`) sets `X-Correlation-Id`; route `banking-transfer-create` matches; the rate limiter allows 2 per second (burst 5) per IP, else 429; the circuit breaker answers 503 if banking is down:
 
    ```yaml
    # api-gateway/src/main/resources/application.yml
-   43  - id: banking-transfer-create
-   44    uri: ${gateway.targets.banking}
-   46      - Path=/api/v1/transfers
-   49      - Method=POST,OPTIONS
-   51    - name: RequestRateLimiter
-   53        rate-limiter: "#{@transfersRateLimiter}"
-   55    - name: CircuitBreaker
-   58        fallbackUri: forward:/fallback/banking
+   58  - id: banking-transfer-create
+   59    uri: ${gateway.targets.banking}
+   61      - Path=/api/v1/transfers
+   64      - Method=POST,OPTIONS
+   66    - name: RequestRateLimiter
+   68        rate-limiter: "#{@transfersRateLimiter}"
+   70    - name: CircuitBreaker
+   73        fallbackUri: forward:/fallback/banking
    ```
    Log: `event=GATEWAY_REQUEST route=banking-transfer-create method=POST path=/api/v1/transfers status=201 durationMs=…`.
 4. **Banking controller** (`banking-service/.../web/TransferController.java`):
@@ -203,10 +216,10 @@ Customer-area actions come first, then the admin area. "Svc" = the service class
 2. **Gateway**: route `reconciliation` accepts exactly three paths, rate limit "reads" (20/s, burst 40):
 
    ```yaml
-   89  - id: reconciliation
-   90    uri: ${gateway.targets.reconciliation}
-   92      - Path=/api/v1/reconciliation/run,/api/v1/reconciliation/runs,/api/v1/reconciliation/discrepancies
-   94    - name: RequestRateLimiter
+   104  - id: reconciliation
+   105    uri: ${gateway.targets.reconciliation}
+   107      - Path=/api/v1/reconciliation/run,/api/v1/reconciliation/runs,/api/v1/reconciliation/discrepancies
+   109    - name: RequestRateLimiter
    ```
 3. **Controller** (`reconciliation-service/.../web/ReconciliationController.java`):
 
@@ -254,7 +267,7 @@ Customer-area actions come first, then the admin area. "Svc" = the service class
    18    () => (state.status === 'ok' ? withRunningBalance(state.data.content, account.balance) : []),
    ```
    The running balance is computed in the browser (`customer/statement.ts` `withRunningBalance`): the newest line leaves the account at its current balance, older lines are derived by walking back.
-3. **Gateway**: route `banking` (`yml:63-75`), reads rate limit, circuit breaker; log `GATEWAY_REQUEST route=banking method=GET path=/api/v1/accounts/ACC-1008/statement status=200`.
+3. **Gateway**: route `banking` (`yml:78-90`), reads rate limit, circuit breaker; log `GATEWAY_REQUEST route=banking method=GET path=/api/v1/accounts/ACC-1008/statement status=200`.
 4. **Controller** (`banking-service/.../web/AccountController.java`):
 
    ```java

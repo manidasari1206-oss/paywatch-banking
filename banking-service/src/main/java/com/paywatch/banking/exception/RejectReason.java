@@ -15,7 +15,11 @@ public enum RejectReason {
     EMAIL_ALREADY_REGISTERED(HttpStatus.CONFLICT, "Email already registered"),
     INVALID_IDEMPOTENCY_KEY(HttpStatus.BAD_REQUEST, "Invalid Idempotency-Key"),
     IDEMPOTENCY_KEY_REUSED(HttpStatus.UNPROCESSABLE_ENTITY, "Idempotency-Key reused"),
-    IDEMPOTENCY_IN_PROGRESS(HttpStatus.CONFLICT, "Request in progress");
+    IDEMPOTENCY_IN_PROGRESS(HttpStatus.CONFLICT, "Request in progress"),
+    // security (Step 9A). INVALID_CREDENTIALS is the only answer to a failed login: same text for "no such user" and "wrong password".
+    INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "Invalid credentials"),
+    UNAUTHENTICATED(HttpStatus.UNAUTHORIZED, "Authentication required"),
+    ACCESS_DENIED(HttpStatus.FORBIDDEN, "Access denied");
 
     private final HttpStatus status;
     private final String title;

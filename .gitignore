@@ -17,3 +17,20 @@ logs/
 node_modules/
 ui/dist/
 *.tsbuildinfo
+# IDE / editor
+.vscode/
+.classpath
+.project
+.settings/
+# OS junk
+Thumbs.db
+desktop.ini
+# Dumps and local data
+*.dump
+*.sql.gz
+*.bak
+*.tmp
+*.pem
+*.key
+*.p12
+*.jks

@@ -35,6 +35,7 @@ class MetricsIntegrationTest extends AbstractIntegrationTest {
 
     private int submit(String key, Account from, Account to, String amount) throws Exception {
         var request = post("/api/v1/transfers").contentType(MediaType.APPLICATION_JSON)
+                .header("Authorization", adminBearer())
                 .content("{\"fromAccount\":\"%s\",\"toAccount\":\"%s\",\"amount\":%s}"
                         .formatted(from.getAccountNumber(), to.getAccountNumber(), amount));
         if (key != null) {

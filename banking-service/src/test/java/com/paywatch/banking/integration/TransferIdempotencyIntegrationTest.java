@@ -63,6 +63,7 @@ class TransferIdempotencyIntegrationTest extends AbstractIntegrationTest {
 
     private MvcResult postTransfer(String key, Account from, Account to, String amount) throws Exception {
         var request = post("/api/v1/transfers")
+                .header("Authorization", adminBearer())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"fromAccount\":\"%s\",\"toAccount\":\"%s\",\"amount\":%s,\"note\":\"idem test\"}"
                         .formatted(from.getAccountNumber(), to.getAccountNumber(), amount));

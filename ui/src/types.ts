@@ -41,3 +41,17 @@ export interface Discrepancy {
   expected: string | null; actual: string | null; details: string | null; status: 'OPEN' | 'RESOLVED';
   firstSeenRunId: number; lastSeenAt: string; resolvedAt: string | null;
 }
+
+// POST /api/v1/auth/login (no token needed). customerId is missing for the admin.
+export interface LoginResponse {
+  token: string; tokenType: string; expiresInSeconds: number;
+  role: 'ADMIN' | 'CUSTOMER'; customerId?: number | null; displayName: string;
+}
+
+// GET /api/v1/accounts/{n}: the owner (and the admin) get the full Account, everybody else only this: no balance.
+export interface AccountPublic { accountNumber: string; holderName: string; currency: string }
+export type AccountLookup = Account | AccountPublic;
+
+// Request bodies of the admin forms (names from banking-service: CreateCustomerRequest, CreateAccountRequest).
+export interface CreateCustomerBody { fullName: string; email: string; initialPassword: string }
+export interface OpenAccountBody { currency: string; initialDeposit?: number }

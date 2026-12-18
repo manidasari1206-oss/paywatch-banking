@@ -15,14 +15,18 @@ Everything below marked **observed** I ran on a throwaway copy of the stack (own
 - The three services running (profile `local`). Start banking with `-Dspring-boot.run.workingDirectory=C:/paywatch`, otherwise Alloy does not see its logs.
 - The two test accounts exist and have money. The defaults are `ACC-1003` and `ACC-1004`. `-Mode hotspot` needs `Total x Amount` in PairA. To add money:
   ```powershell
-  Invoke-RestMethod -Method Post http://localhost:8081/api/v1/accounts/ACC-1003/deposits -ContentType application/json -Body '{"amount":1000}'
+  # deposits are admin only: sign in first (password from infra/.env, read from the environment variable PAYWATCH_ADMIN_PASSWORD)
+  $login = @{ username = 'admin'; password = $env:PAYWATCH_ADMIN_PASSWORD } | ConvertTo-Json
+  $token = (Invoke-RestMethod -Method Post http://localhost:8081/api/v1/auth/login -ContentType application/json -Body $login).token
+  Invoke-RestMethod -Method Post http://localhost:8081/api/v1/accounts/ACC-1003/deposits -ContentType application/json -Headers @{ Authorization = "Bearer $token" } -Body '{"amount":1000}'
   ```
 - Grafana: http://localhost:3000, time range "Last 15 minutes", refresh 5s.
 
 ## 2. Run it
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\paywatch\scripts\load-test.ps1 -Mode mixed -Total 200 -Concurrency 10
+$env:PAYWATCH_ADMIN_PASSWORD = '<admin password from infra/.env>'   # the script signs in as admin
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\load-test.ps1 -Mode mixed -Total 200 -Concurrency 10
 ```
 
 | Parameter | Default | Meaning |

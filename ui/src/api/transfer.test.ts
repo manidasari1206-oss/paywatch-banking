@@ -99,3 +99,29 @@ describe('submitTransfer retry logic', () => {
     expect(events.map((e) => e.kind)).toEqual(['sending', 'waiting', 'sending']);
   });
 });
+
+describe('submitTransfer and the login (401 / 403)', () => {
+  it('a 401 is a final answer: not retried, not "gave up", the session callback runs once', async () => {
+    const onUnauthorized = vi.fn();
+    const { result, fetchFn, sleep } = run([json(401, { title: 'Authentication required' }, { 'X-Correlation-Id': 'c-9' })], { onUnauthorized });
+    const outcome = await result;
+    expect(outcome).toEqual({ kind: 'unauthorized', correlationId: 'c-9' });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('a 401 after a 503 retry is still final (the same key was used, nothing more is sent)', async () => {
+    const { result, fetchFn } = run([json(503, { title: 'down' }), json(401, { title: 'Authentication required' })], { onUnauthorized: () => {} });
+    expect((await result).kind).toBe('unauthorized');
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(keysUsed(fetchFn)).toEqual(['KEY-1', 'KEY-1']);
+  });
+
+  it('a 403 is a rejection, never retried', async () => {
+    const { result, fetchFn } = run([json(403, { reason: 'ACCESS_DENIED' })]);
+    const outcome = await result;
+    expect(outcome).toMatchObject({ kind: 'rejected', status: 403 });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+});

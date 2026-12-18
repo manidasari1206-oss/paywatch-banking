@@ -1,9 +1,12 @@
+import { useState } from 'react';
+import { api } from '../api/client';
 import { useApi, useApiMany } from '../api/useApi';
 import { Friendly } from '../components/State';
 import { maskAccount, money, when } from '../components/format';
 import { useAuth } from '../auth/AuthContext';
 import type { Account, Customer, Page, StatementLine } from '../types';
 import { friendlyDescription } from './statement';
+import { openOwnAccount, OPEN_ACCOUNT_DONE, OPEN_ACCOUNT_FAILED, OPEN_ACCOUNT_HINT } from './openAccount';
 
 const TILES = [
   { page: 'send', label: 'Send money', hint: 'Pay another account', icon: '↗' },
@@ -93,10 +96,41 @@ export function DashboardPage() {
               ))}
             </div>
 
+            <OpenAnotherAccount customerId={id} currency={list[0]?.currency ?? 'USD'} onOpened={reload} />
+
             {list.length > 0 && <RecentActivity accounts={list} />}
           </>
         )}
       </Friendly>
     </section>
+  );
+}
+
+/** "Open another account": the customer opens one for themselves, always with a zero balance. */
+function OpenAnotherAccount({ customerId, currency, onOpened }: { customerId: number; currency: string; onOpened: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function open() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await openOwnAccount(api.post, customerId, currency);
+      setMessage({ ok: true, text: OPEN_ACCOUNT_DONE });
+      onOpened();
+    } catch {
+      setMessage({ ok: false, text: OPEN_ACCOUNT_FAILED });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="account-actions no-print">
+      <button type="button" className="secondary" onClick={open} disabled={busy}>{busy ? 'Opening…' : 'Open another account'}</button>
+      <p className={message ? (message.ok ? 'ok-text' : 'err-text') : 'muted'} role={message ? 'status' : undefined}>
+        {message ? message.text : OPEN_ACCOUNT_HINT}
+      </p>
+    </div>
   );
 }

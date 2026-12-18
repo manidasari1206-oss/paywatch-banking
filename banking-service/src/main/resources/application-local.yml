@@ -10,3 +10,7 @@ management:
   otlp:
     tracing:
       endpoint: ${OTLP_TRACING_ENDPOINT:http://localhost:4318/v1/traces}
+
+# Host-run logins: banking-service reads PAYWATCH_ADMIN_PASSWORD, PAYWATCH_DEMO_PASSWORD and PAYWATCH_JWT_SECRET from the
+# environment (see application.yml). There is no default password here: without them no login user is created (a WARN says so).
+# Set them in the shell before `mvn spring-boot:run`, with the same values as in infra/.env. See docs/security.md.

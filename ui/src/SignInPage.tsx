@@ -1,52 +1,70 @@
-import { useState, type FormEvent } from 'react';
-import { useApi } from './api/useApi';
-import { ErrorBox, Loading } from './components/State';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Logo } from './components/Logo';
 import { useAuth } from './auth/AuthContext';
+import { login } from './auth/login';
 import { HOME } from './auth/routes';
-import type { Customer, Page } from './types';
+import { clearNotice, peekNotice } from './auth/session';
 
-const ADMIN = 'admin';
+export const DEMO_NOTE = 'Demo sign-in. Admin: username admin. Customers: their email. Demo passwords are in infra/.env';
+
+export interface SignInFormProps {
+  username: string; password: string; busy: boolean;
+  error: string | null;     // wrong username or password, too many attempts, ...
+  notice: string | null;    // "Your session has expired. Please sign in again."
+  onUsername: (v: string) => void; onPassword: (v: string) => void; onSubmit: (e: FormEvent) => void;
+}
+
+/** The form itself: plain props in, markup out. */
+export function SignInForm(p: SignInFormProps) {
+  return (
+    <form className="card signin-card" onSubmit={p.onSubmit}>
+      <Logo size={56} />
+      <h1>PayWatch</h1>
+      <p className="demo-banner" role="note">{DEMO_NOTE}</p>
+      {p.notice && <p role="status" className="notice info">{p.notice}</p>}
+      <label>Username
+        <input value={p.username} onChange={(e) => p.onUsername(e.target.value)} required autoComplete="username"
+               autoCapitalize="none" spellCheck={false} />
+      </label>
+      <label>Password
+        <input type="password" value={p.password} onChange={(e) => p.onPassword(e.target.value)} required
+               autoComplete="current-password" />
+      </label>
+      {p.error && <p role="alert" className="err-text">{p.error}</p>}
+      <button type="submit" disabled={p.busy || !p.username.trim() || !p.password}>{p.busy ? 'Signing in…' : 'Sign in'}</button>
+    </form>
+  );
+}
 
 export function SignInPage() {
   const { signIn } = useAuth();
-  const [customers, reload] = useApi<Page<Customer>>('/api/v1/customers?size=100');
-  const [choice, setChoice] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice] = useState(() => peekNotice());
+  useEffect(() => () => clearNotice(), []);
 
-  function submit(e: FormEvent) {
+  async function submit(e: FormEvent) {
     e.preventDefault();
-    if (choice === ADMIN) {
-      signIn({ role: 'admin', displayName: 'Admin' });
-      window.location.hash = `#${HOME.admin}`;
-    } else if (customers.status === 'ok') {
-      const c = customers.data.content.find((x) => String(x.id) === choice);
-      if (!c) return;
-      signIn({ role: 'customer', customerId: c.id, displayName: c.fullName });
-      window.location.hash = `#${HOME.customer}`;
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const result = await login(username, password);
+    if (!result.ok) {
+      setError(result.message);
+      setPassword('');
+      setBusy(false);
+      return;
     }
+    signIn(result.session);
+    window.location.hash = `#${HOME[result.session.role]}`;
   }
 
   return (
     <main id="main" className="signin">
-      <form className="card signin-card" onSubmit={submit}>
-        <Logo size={56} />
-        <h1>PayWatch</h1>
-        <p className="demo-banner" role="note"><strong>Demo sign-in – no real security.</strong> Pick who you want to be.</p>
-        {customers.status === 'loading' && <Loading what="Loading customers" />}
-        {customers.status === 'error' && <ErrorBox message="The customer list could not be loaded." onRetry={reload} />}
-        <label>Sign in as
-          <select value={choice} onChange={(e) => setChoice(e.target.value)} required>
-            <option value="" disabled>Choose…</option>
-            <option value={ADMIN}>Admin</option>
-            {customers.status === 'ok' && (
-              <optgroup label="Customers">
-                {customers.data.content.map((c) => <option key={c.id} value={c.id}>{c.fullName}</option>)}
-              </optgroup>
-            )}
-          </select>
-        </label>
-        <button type="submit" disabled={!choice}>Sign in</button>
-      </form>
+      <SignInForm username={username} password={password} busy={busy} error={error} notice={notice}
+                  onUsername={setUsername} onPassword={setPassword} onSubmit={submit} />
     </main>
   );
 }

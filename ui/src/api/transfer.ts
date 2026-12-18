@@ -1,6 +1,6 @@
 import { config } from '../config';
 import type { ProblemDetail, TransferRequest, TransferResponse } from '../types';
-import { authHeaders } from '../auth/session';
+import { authHeaders, endSession } from '../auth/session';
 import { readBody, readMeta } from './client';
 
 export const MAX_ATTEMPTS = 3;
@@ -20,6 +20,8 @@ export type TransferOutcome =
   // 4xx (not 429): the request itself is wrong, retrying would give the same answer
   | { kind: 'rejected'; status: number; problem: ProblemDetail | null; correlationId: string | null }
   | { kind: 'rate-limited'; retryAfterSeconds: number; problem: ProblemDetail | null; correlationId: string | null }
+  // 401: the login is no longer valid. Final answer: never retried, never "gave up". Nothing reached the ledger; sign in and send again.
+  | { kind: 'unauthorized'; correlationId: string | null }
   // every attempt failed with a retryable problem: the transfer MAY or may not have happened
   | { kind: 'gave-up'; attempts: number; reason: string; problem: ProblemDetail | null; correlationId: string | null };
 
@@ -29,6 +31,7 @@ export interface SubmitOptions {
   fetchFn?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   onProgress?: (p: Progress) => void;
+  onUnauthorized?: () => void;                // default: end the session (the app then shows the sign-in page)
   maxAttempts?: number;
   timeoutMs?: number;
   baseUrl?: string;
@@ -47,6 +50,7 @@ export async function submitTransfer(opts: SubmitOptions): Promise<TransferOutco
     sleep = defaultSleep,
     maxAttempts = MAX_ATTEMPTS,
     timeoutMs = 20_000,
+    onUnauthorized = () => endSession(),
     baseUrl = config.apiBaseUrl,
   } = opts;
 
@@ -84,6 +88,10 @@ export async function submitTransfer(opts: SubmitOptions): Promise<TransferOutco
       }
 
       const problem = (body as ProblemDetail | null) ?? null;
+      if (res.status === 401) {
+        onUnauthorized();
+        return { kind: 'unauthorized', correlationId: meta.correlationId };
+      }
       if (res.status === 429) {
         return {
           kind: 'rate-limited', retryAfterSeconds: meta.retryAfterSeconds ?? 1, problem, correlationId: meta.correlationId,

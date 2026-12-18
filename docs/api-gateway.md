@@ -19,6 +19,7 @@ Order matters: the first match wins.
 
 | Route id | Matches | Goes to | Rate limit | Circuit breaker |
 |---|---|---|---|---|
+| `banking-auth` | `/api/v1/auth/**` (login) | banking-service | **login** bucket (5/s, burst 10) | yes |
 | `banking-transfer-create` | `POST /api/v1/transfers` | banking-service | **transfers** bucket | yes |
 | `banking` | `/api/v1/customers/**`, `/api/v1/accounts/**` (includes `/accounts/{n}/deposits` and `/statement`), `/api/v1/transfers/**` (GET by id) and the read-only lists `GET /api/v1/customers`, `GET /api/v1/customers/{id}/accounts`, `GET /api/v1/transfers` (added for the web UI, Step 8b, no gateway route change needed), `/api/v1/ledger/**` | banking-service | reads bucket | yes |
 | `notification` | `/api/v1/notifications/**` | notification-service | reads bucket | no |
@@ -67,11 +68,14 @@ generated (an unsafe value is replaced, so nobody can forge log lines through th
 set as the `correlationId` tag of the gateway's trace span. `Idempotency-Key` and all other headers are forwarded untouched
 (Spring Cloud Gateway removes only the hop-by-hop headers such as `Connection`).
 
+**Authentication (Step 9A).** Every request needs `Authorization: Bearer <JWT>` except `POST /api/v1/auth/login`, `/actuator/**`, `/fallback/**` and CORS preflight. `JwtAuthGlobalFilter` checks the token (HS256, secret `PAYWATCH_JWT_SECRET`, same as banking-service) before the rate limiter: missing/invalid/expired = **401** problem body, a CUSTOMER on the reconciliation routes = **403**. The `Authorization` header is forwarded unchanged (banking verifies it again); `X-User-*` headers from the client are removed and the real `X-User-Id`, `X-User-Role`, `X-User-Customer-Id` are added from the token. Notifications only need a valid token (per-account ownership is not checked: known limit). Details: [security.md](security.md).
+
 **Rate limiting.** Spring's `RequestRateLimiter` (token bucket in Redis), one bucket per client IP **and** route:
 
 | Bucket | Applies to | Refill | Burst (bucket size) |
 |---|---|---|---|
 | transfers | `POST /api/v1/transfers` | 2 per second | 5 |
+| login | `/api/v1/auth/**` | 5 per second | 10 |
 | reads | every other route | 20 per second | 40 |
 
 So a client can send 5 transfers at once, then 2 per second. The numbers are `gateway.rate-limit.*` in `application.yml`.
@@ -145,7 +149,7 @@ Needs paywatch-redis for rate limiting (works without it) and, for traces, paywa
 
 Container mode (compose profile `app`, see docs/docker.md):
 ```
-cd C:\paywatch\infra
+cd infra
 docker compose --profile app up -d --build
 ```
 The gateway is `paywatch-api-gateway`, published on 8000, and waits for redis, banking, notification and reconciliation to be healthy.
@@ -163,3 +167,7 @@ Without this the route would use whichever single address the JVM resolved first
 `mvn -pl api-gateway test` (needs Docker for a Redis container): routes with stub services (MockWebServer), the internal endpoints are
 404 and never reach banking, correlation id created / kept / replaced / returned, `Idempotency-Key` and other headers forwarded, CORS,
 429 with a problem body after a burst (with its own bucket for reads), Redis down = fail open, banking down = 503 fallback and breaker, 502 for a cut connection.
+
+### Authentication tests (Step 9A)
+
+`GatewayAuthTest`: missing, expired, tampered and garbage tokens are 401 and never reach a service; every protected route needs a token; login is public (and only `POST`), with its own stricter rate limit; reconciliation is 403 for a CUSTOMER and 200 for the ADMIN; the `Authorization` header arrives unchanged; spoofed `X-User-*` headers are removed and replaced by the real ones; CORS allows `Authorization` and the 401 carries the CORS headers. All other tests send an admin token.

@@ -28,7 +28,7 @@ Infrastructure ports are unchanged (Postgres 5432, Redis 6379, Kafka 9092, Kafka
 ## One-time setup
 
 ```powershell
-cd C:\paywatch\infra
+cd infra
 copy .env.example .env
 ```
 `infra/.env` is git-ignored. It holds the Postgres password (`POSTGRES_PASSWORD`) and the Prometheus config choice. The postgres container and the three services read the password from it. The compose file stops with a clear message if the file is missing.
@@ -37,7 +37,7 @@ copy .env.example .env
 ## Build and start everything
 
 ```powershell
-cd C:\paywatch\infra
+cd infra
 # 1. stop the host-run services (Ctrl+C in their terminals)
 # 2. in infra\.env set:  PROMETHEUS_CONFIG=prometheus-docker.yml
 docker compose --profile app up -d --build
@@ -66,7 +66,7 @@ docker compose --profile app down -v                             # ALSO delete t
 
 **Back to host-run:**
 ```powershell
-cd C:\paywatch\infra
+cd infra
 docker compose --profile app stop banking-service notification-service reconciliation-service
 # set PROMETHEUS_CONFIG=prometheus.yml in infra\.env
 docker compose up -d prometheus

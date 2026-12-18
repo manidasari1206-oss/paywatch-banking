@@ -31,6 +31,14 @@ public class RateLimitConfig {
         };
     }
 
+    /** POST /auth/login: a password can be guessed, so a small bucket per IP. */
+    @Bean
+    public RedisRateLimiter loginRateLimiter(
+            @Value("${gateway.rate-limit.login.replenish-rate}") int replenishRate,
+            @Value("${gateway.rate-limit.login.burst-capacity}") int burstCapacity, MeterRegistry meters) {
+        return new FailOpenRedisRateLimiter(replenishRate, burstCapacity, meters);
+    }
+
     /** POST /transfers: moves money, so a small bucket. */
     @Bean
     public RedisRateLimiter transfersRateLimiter(

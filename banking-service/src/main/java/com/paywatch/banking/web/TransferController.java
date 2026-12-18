@@ -7,6 +7,8 @@ import com.paywatch.banking.dto.TransferRequest;
 import com.paywatch.banking.dto.TransferResponse;
 import com.paywatch.banking.idempotency.IdempotentResponse;
 import com.paywatch.banking.idempotency.IdempotentTransferHandler;
+import com.paywatch.banking.security.AccessPolicy;
+import com.paywatch.banking.service.AccountService;
 import com.paywatch.banking.service.TransferQueryService;
 import com.paywatch.banking.service.TransferService;
 import jakarta.validation.constraints.Pattern;
@@ -33,9 +35,14 @@ public class TransferController {
     private final TransferService transfers;
     private final IdempotentTransferHandler idempotentTransfers;
     private final TransferQueryService queries;
+    private final AccountService accounts;
+    private final AccessPolicy access;
 
     public TransferController(TransferService transfers, IdempotentTransferHandler idempotentTransfers,
-                              TransferQueryService queries) {
+                              TransferQueryService queries,
+                              AccountService accounts, AccessPolicy access) {
+        this.accounts = accounts;
+        this.access = access;
         this.queries = queries;
         this.transfers = transfers;
         this.idempotentTransfers = idempotentTransfers;
@@ -73,6 +80,13 @@ public class TransferController {
             @RequestHeader(name = Idempotency.HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody TransferRequest request) {
         Idempotency.requireValidKey(idempotencyKey);
+        // the money leaves fromAccount: a customer may only send from their own account (toAccount can be anyone)
+        if (!access.user().isAdmin()) {
+            boolean mine = accounts.find(request.fromAccount()).map(access::ownsOrAdmin).orElse(false);
+            if (!mine) {
+                throw access.deny("not_your_account");
+            }
+        }
         IdempotentResponse result = idempotentTransfers.submit(idempotencyKey, request);
 
         ResponseEntity.BodyBuilder response = ResponseEntity.status(result.httpStatus())
@@ -93,11 +107,21 @@ public class TransferController {
             @RequestParam(required = false) TransferStatus status,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+        access.requireAdmin();
         return queries.list(account, status, page, size);
     }
 
     @GetMapping("/{id}")
     public TransferResponse get(@PathVariable Long id) {
-        return TransferResponse.from(transfers.get(id));
+        var transfer = transfers.get(id);
+        // the admin, or a customer who owns the sending or the receiving account
+        if (!access.user().isAdmin()) {
+            boolean mine = accounts.find(transfer.getFromAccount()).map(access::ownsOrAdmin).orElse(false)
+                    || accounts.find(transfer.getToAccount()).map(access::ownsOrAdmin).orElse(false);
+            if (!mine) {
+                throw access.deny("not_your_transfer");
+            }
+        }
+        return TransferResponse.from(transfer);
     }
 }

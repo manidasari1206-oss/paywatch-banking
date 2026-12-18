@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { config } from '../config';
 import { usePageTitle } from '../components/Ui';
+import { authHeaders } from '../auth/session';
 
 // Reachability is checked THROUGH the gateway (the only thing the browser may call). Any HTTP answer = reachable;
 // a 502/503/504 or no answer = not reachable.
@@ -16,7 +17,7 @@ type Result = { ok: boolean; text: string };
 async function check(path: string): Promise<Result> {
   const started = performance.now();
   try {
-    const res = await fetch(`${config.apiBaseUrl}${path}`, { headers: { Accept: 'application/json' } });
+    const res = await fetch(`${config.apiBaseUrl}${path}`, { headers: { Accept: 'application/json', ...authHeaders() } });
     const ms = Math.round(performance.now() - started);
     return { ok: ![502, 503, 504].includes(res.status), text: `HTTP ${res.status} in ${ms} ms` };
   } catch {

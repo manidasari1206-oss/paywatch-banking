@@ -84,11 +84,11 @@ class ReadEndpointsIntegrationTest extends AbstractIntegrationTest {
     }
 
     private int status(String url) throws Exception {
-        return mvc.perform(get(url)).andReturn().getResponse().getStatus();
+        return mvc.perform(get(url).header("Authorization", adminBearer())).andReturn().getResponse().getStatus();
     }
 
     private JsonNode getJson(String url) throws Exception {
-        var res = mvc.perform(get(url)).andReturn().getResponse();
+        var res = mvc.perform(get(url).header("Authorization", adminBearer())).andReturn().getResponse();
         assertThat(res.getStatus()).as(url).isEqualTo(200);
         return json.readTree(res.getContentAsString());
     }

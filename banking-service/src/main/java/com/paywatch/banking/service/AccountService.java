@@ -42,6 +42,11 @@ public class AccountService {
     }
 
     @Transactional(readOnly = true)
+    public java.util.Optional<Account> find(String accountNumber) {
+        return accounts.findByAccountNumber(accountNumber);
+    }
+
+    @Transactional(readOnly = true)
     public Account get(String accountNumber) {
         return accounts.findByAccountNumber(accountNumber).orElseThrow(() -> unknown(accountNumber));
     }

@@ -1,6 +1,9 @@
 package com.paywatch.banking.integration;
 
 import com.paywatch.banking.domain.Account;
+import com.paywatch.banking.domain.Role;
+import com.paywatch.banking.security.AuthUser;
+import com.paywatch.banking.security.JwtService;
 import com.paywatch.banking.dto.CreateCustomerRequest;
 import com.paywatch.banking.service.AccountService;
 import com.paywatch.banking.service.CustomerService;
@@ -62,10 +65,24 @@ abstract class AbstractIntegrationTest {
     protected AccountService accountService;
     @Autowired
     protected DepositService deposits;
+    @Autowired
+    protected JwtService jwtService;
+
+    protected static final String TEST_PASSWORD = "test-password-1";
+
+    /** "Bearer <token>" of the admin. */
+    protected String adminBearer() {
+        return "Bearer " + jwtService.issue(new AuthUser(0L, Role.ADMIN, null));
+    }
+
+    /** "Bearer <token>" of a customer (the user id is not checked by the endpoints, only role and customerId). */
+    protected String customerBearer(Long customerId) {
+        return "Bearer " + jwtService.issue(new AuthUser(customerId, Role.CUSTOMER, customerId));
+    }
 
     /** A new customer with one USD account holding the given balance (funded by a real deposit). */
     protected Account newAccount(String balance) {
-        var customer = customers.create(new CreateCustomerRequest("Test User", UUID.randomUUID() + "@test.local"));
+        var customer = customers.create(new CreateCustomerRequest("Test User", UUID.randomUUID() + "@test.local", TEST_PASSWORD));
         Account account = accountService.open(customer.getId(), "USD");
         if (new BigDecimal(balance).signum() > 0) {
             deposits.deposit(account.getAccountNumber(), new BigDecimal(balance), "seed");

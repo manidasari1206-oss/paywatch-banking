@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { resolveRoute, SIGN_IN } from './routes';
 import { loadSession, saveSession, clearSession, type Session } from './session';
 
-const customer: Session = { role: 'customer', customerId: 3, displayName: 'Asha Rao' };
-const admin: Session = { role: 'admin', displayName: 'Admin' };
+const inAnHour = Date.now() + 3_600_000;
+const customer: Session = { role: 'customer', customerId: 3, displayName: 'Asha Rao', token: 't-customer', expiresAt: inAnHour };
+const admin: Session = { role: 'admin', displayName: 'Admin', token: 't-admin', expiresAt: inAnHour };
 
 describe('role routing', () => {
   it('sends a signed-out visitor to the sign-in page, whatever address was typed', () => {
@@ -33,7 +34,7 @@ describe('role routing', () => {
   });
 });
 
-describe('demo session storage', () => {
+describe('session storage', () => {
   const fake = () => {
     const m = new Map<string, string>();
     return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };

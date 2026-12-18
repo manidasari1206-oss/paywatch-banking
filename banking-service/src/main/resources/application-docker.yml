@@ -15,3 +15,6 @@ management:
   otlp:
     tracing:
       endpoint: http://jaeger:4318/v1/traces
+
+# PAYWATCH_JWT_SECRET (at least 32 bytes) is required: the service refuses to start without it.
+# PAYWATCH_ADMIN_PASSWORD and PAYWATCH_DEMO_PASSWORD come from infra/.env. See docs/security.md.

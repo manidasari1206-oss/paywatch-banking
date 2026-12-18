@@ -47,6 +47,22 @@ public final class Downstreams {
         registry.add("gateway.targets.banking", () -> "http://localhost:" + BANKING.getPort());
         registry.add("gateway.targets.notification", () -> "http://localhost:" + NOTIFICATION.getPort());
         registry.add("gateway.targets.reconciliation", () -> "http://localhost:" + RECONCILIATION.getPort());
+        registry.add("paywatch.jwt.secret", () -> TestTokens.SECRET);
+    }
+
+    /** Empties Redis (rate-limit counters). The first command of a new connection can exceed the 500 ms timeout, so it retries. */
+    public static void flushRedis(org.springframework.data.redis.core.ReactiveStringRedisTemplate redis) throws InterruptedException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                redis.getConnectionFactory().getReactiveConnection().serverCommands().flushAll().block();
+                return;
+            } catch (RuntimeException e) {
+                if (attempt == 5) {
+                    throw e;
+                }
+                Thread.sleep(500);
+            }
+        }
     }
 
     public static void registerRedis(DynamicPropertyRegistry registry) {

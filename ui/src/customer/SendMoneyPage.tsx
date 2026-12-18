@@ -5,17 +5,18 @@ import { useApi } from '../api/useApi';
 import { Friendly } from '../components/State';
 import { maskAccount, money, reference } from '../components/format';
 import { useAuth } from '../auth/AuthContext';
-import type { Account, TransferRequest, TransferResponse } from '../types';
+import type { Account, AccountLookup, TransferRequest, TransferResponse } from '../types';
+import { recipientName } from './recipient';
 import { friendlyFailure, paymentProgressText } from './messages';
 import { usePayees } from './payees';
 import { ConfirmStep, SuccessScreen } from './SendParts';
 
 // One click of "Confirm and send" = one key. It is created here, never shown, and reused by every retry.
-interface Click { key: string; request: TransferRequest; currency: string; toLabel?: string; savePayeeAs?: string }
+interface Click { key: string; request: TransferRequest; currency: string; toLabel?: string; holderName: string; savePayeeAs?: string }
 
 type Step =
   | { name: 'form' }
-  | { name: 'confirm'; request: TransferRequest; currency: string; toLabel?: string }
+  | { name: 'confirm'; request: TransferRequest; currency: string; toLabel?: string; holderName: string }
   | { name: 'sending' }
   | { name: 'failed'; outcome: Exclude<TransferOutcome, { kind: 'success' }> }
   | { name: 'done'; transfer: TransferResponse; replay: boolean; balanceAfter: number | null };
@@ -61,8 +62,11 @@ export function SendMoneyPage() {
     if (!Number.isFinite(value) || value <= 0) { setFormError('Please enter an amount above zero.'); return; }
     if (target === fromAccount.accountNumber) { setFormError('You cannot send money to the same account.'); return; }
     setChecking(true);
+    let holderName: string;
     try {
-      await api.get<Account>(`/api/v1/accounts/${encodeURIComponent(target)}`); // does the recipient exist?
+      // does the recipient exist? Someone else's account comes back without a balance, just the holder's name
+      const found = await api.get<AccountLookup>(`/api/v1/accounts/${encodeURIComponent(target)}`);
+      holderName = recipientName(found.data, session!.displayName);
     } catch (err) {
       setChecking(false);
       setFormError(err instanceof ApiError && err.meta?.status === 404
@@ -73,7 +77,7 @@ export function SendMoneyPage() {
     setChecking(false);
     const toLabel = payees.find((p) => p.account === target)?.name;
     setStep({
-      name: 'confirm', currency: fromAccount.currency, toLabel,
+      name: 'confirm', currency: fromAccount.currency, toLabel, holderName,
       request: { fromAccount: fromAccount.accountNumber, toAccount: target, amount: value, ...(note.trim() ? { note: note.trim() } : {}) },
     });
   }
@@ -105,7 +109,7 @@ export function SendMoneyPage() {
 
   function confirm(s: Extract<Step, { name: 'confirm' }>) {
     // ONE new key per click on "Confirm and send".
-    void send({ key: newIdempotencyKey(), request: s.request, currency: s.currency, toLabel: s.toLabel,
+    void send({ key: newIdempotencyKey(), request: s.request, currency: s.currency, toLabel: s.toLabel, holderName: s.holderName,
       savePayeeAs: saveAs.trim() || undefined });
   }
 
@@ -165,7 +169,7 @@ export function SendMoneyPage() {
 
             {step.name === 'confirm' && (
               <ConfirmStep amount={step.request.amount} currency={step.currency} fromAccount={step.request.fromAccount}
-                           toAccount={step.request.toAccount} toLabel={step.toLabel} note={step.request.note} busy={false}
+                           toAccount={step.request.toAccount} toLabel={step.toLabel} holderName={step.holderName} note={step.request.note} busy={false}
                            onConfirm={() => confirm(step)} onBack={() => setStep({ name: 'form' })} />
             )}
 
@@ -199,7 +203,7 @@ export function SendMoneyPage() {
             {step.name === 'done' && click && (
               <SuccessScreen amount={step.transfer.amount} currency={click.currency} whenIso={step.transfer.createdAt}
                              reference={reference(step.transfer.id)} fromAccount={step.transfer.fromAccount}
-                             toAccount={step.transfer.toAccount} toLabel={click.toLabel} status={step.transfer.status}
+                             toAccount={step.transfer.toAccount} toLabel={click.toLabel} holderName={click.holderName} status={step.transfer.status}
                              balanceAfter={step.balanceAfter} replay={step.replay} onDone={reset}
                              onPrint={() => window.print()} />
             )}

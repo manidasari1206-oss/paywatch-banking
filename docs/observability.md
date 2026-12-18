@@ -18,7 +18,7 @@ reconciliation-service :8083 --/                                           (aler
 ## Start it and open it
 
 ```
-cd C:\paywatch\infra
+cd infra
 docker compose up -d prometheus grafana
 ```
 
@@ -119,7 +119,7 @@ No business code or logging configuration changed: Alloy only reads the files th
 services --write--> C:\paywatch\logs\*.log --(read-only mount)--> Alloy :12345 --push--> Loki :3100 <-- Grafana :3000
 ```
 
-Start: `cd C:\paywatch\infra`, then `docker compose up -d loki alloy` and `docker compose restart grafana` (Grafana loads a new datasource only at startup).
+Start: `cd infra`, then `docker compose up -d loki alloy` and `docker compose restart grafana` (Grafana loads a new datasource only at startup).
 
 | What | URL |
 |---|---|

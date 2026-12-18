@@ -4,7 +4,11 @@ import com.paywatch.banking.dto.PageResponse;
 import com.paywatch.banking.dto.CustomerResponse;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import com.paywatch.banking.domain.AppUser;
 import com.paywatch.banking.domain.Customer;
+import com.paywatch.banking.domain.Role;
+import com.paywatch.banking.repository.AppUserRepository;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import com.paywatch.banking.dto.CreateCustomerRequest;
 import com.paywatch.banking.exception.BusinessRejectionException;
 import com.paywatch.banking.exception.RejectReason;
@@ -22,9 +26,13 @@ public class CustomerService {
     private static final Logger log = LoggerFactory.getLogger(CustomerService.class);
 
     private final CustomerRepository customers;
+    private final AppUserRepository users;
+    private final PasswordEncoder encoder;
 
-    public CustomerService(CustomerRepository customers) {
+    public CustomerService(CustomerRepository customers, AppUserRepository users, PasswordEncoder encoder) {
         this.customers = customers;
+        this.users = users;
+        this.encoder = encoder;
     }
 
     @Transactional
@@ -35,6 +43,8 @@ public class CustomerService {
                     "A customer with this email already exists");
         }
         Customer saved = customers.save(new Customer(request.fullName().trim(), email));
+        // the login (username = email) is created in the same transaction: both exist or neither does
+        users.save(new AppUser(email, encoder.encode(request.initialPassword()), Role.CUSTOMER, saved.getId()));
         // Log the id only, never name or email
         log.info("event=CUSTOMER_CREATED customerId={}", saved.getId());
         return saved;

@@ -1,4 +1,4 @@
-# Web UI (Step 8, 8b-A, 8b-B)
+# Web UI (Step 8, 8b-A, 8b-B, 9B)
 
 React + Vite + TypeScript in `ui/`. No UI framework, no router library, no state library: plain React, one CSS file.
 The UI talks **only to the API gateway** (`http://localhost:8000`).
@@ -10,7 +10,7 @@ the admin area is the only place that shows correlation ids and Jaeger/Loki link
 **Dev (hot reload, port 5173).** Needs the gateway (and the services behind it):
 
 ```
-cd C:\paywatch\ui
+cd ui
 npm install        # first time only
 npm run dev        # http://localhost:5173
 npm test           # Vitest unit tests
@@ -20,7 +20,7 @@ npm run build      # type check + production build into ui/dist
 **Container (nginx, port 3001).** Part of the compose profile `app`:
 
 ```
-cd C:\paywatch\infra
+cd infra
 docker compose --profile app up -d --build ui      # only the UI
 docker compose --profile app up -d --build         # everything
 ```
@@ -41,15 +41,37 @@ Vite bakes these into the JavaScript when it builds (dev: restart `npm run dev`;
 `docker build --build-arg VITE_API_BASE_URL=... -t paywatch/ui:local ui`). They are addresses the **browser** uses, so
 they are `localhost` addresses, never container names. Copy `ui/.env.example` to `ui/.env.local` to override in dev.
 
-## Sign-in (demo, no real security)
+## Sign-in and the token (Step 9B)
 
-The first screen is labelled **"Demo sign-in – no real security"**. A dropdown lists **Admin** and the real customers
-(`GET /api/v1/customers`). The choice is kept in `sessionStorage` (gone when the tab closes). The role decides the
-area (`src/auth/routes.ts`): a customer is always sent to `#/customer/...`, an admin to `#/admin/...`, a signed-out
-visitor to the sign-in page, whatever address is typed. **This is not security**: anyone can pick anyone, and the API
-does not check who is asking. It is structured so a real login can replace it: `src/auth/session.ts` is the only place
-that reads/writes the session and that builds request headers (`authHeaders()`, today empty, later
-`Authorization: Bearer <jwt>`); the pages only call `useAuth()`.
+The first screen is a **username + password form** (`SignInPage.tsx`). It calls `POST /api/v1/auth/login` through the same
+`api` wrapper, without a token. Admin: username `admin`; customers: their email; the demo passwords are in `infra/.env`
+(never in the UI or in the tests). A wrong username and a wrong password both show **"Wrong username or password"**; too many
+attempts (gateway login limit) and other trouble have their own friendly text; the button is disabled while it waits.
+
+* **Session** (`src/auth/session.ts`, sessionStorage, gone when the tab closes): `role`, `customerId`, `displayName`, the JWT
+  `token` and `expiresAt` (login time + `expiresInSeconds`). A session without a token, or past `expiresAt`, counts as **signed out**
+  (`loadSession`).
+* **Every call** carries `Authorization: Bearer <token>` (`authHeaders()`, used by `api/client.ts`, `api/transfer.ts` and the System
+  page checks). Sign out only clears the browser copy; the token itself stays valid until it expires (no server-side logout, see
+  [security.md](security.md)).
+* **401** on any call except login: `endSession()` clears the session, leaves the note, the app shows the sign-in page with
+  **"Your session has expired. Please sign in again."** An expiry timer in `AuthContext` does the same when the 30 minutes run out.
+  In `api/transfer.ts` a 401 is a final answer (`kind: 'unauthorized'`): never retried, never "gave up"; the Idempotency-Key is not
+  used up, nothing reached the ledger, the customer signs in and sends again.
+* **403**: "You are not allowed to see this." (and, for a payment from someone else's account, "You are not allowed to send money from
+  this account."). 502/503/504 keep their friendly texts and the retry with the same key.
+* **Role routing** is unchanged (`src/auth/routes.ts`): the role in the session decides the area; the server enforces the rules
+  (`docs/security.md`), the UI only hides what a role cannot use.
+
+The recipient check in **Send money** (`GET /api/v1/accounts/{n}`) returns the full account for the customer's own accounts and only
+`{accountNumber, holderName, currency}` (no balance) for anybody else's. `customer/recipient.ts` handles both; the confirm screen
+says **"Sending to <holder name>"** and the receipt "Sent to <holder name>".
+
+New buttons: customer dashboard **Open another account** (`POST /api/v1/customers/{id}/accounts` with only the currency; a new
+account starts with a zero balance); admin Accounts page **Add customer** (`POST /api/v1/customers` with `fullName`, `email`,
+`initialPassword`; 409 = duplicate email) and **Open account** per customer (`{currency, initialDeposit?}`; the deposit is
+admin only and goes through the normal cash-deposit ledger entry). Customers can have many accounts; the list shows one row each.
+No customer page calls an admin-only endpoint (customers list, transfers list, reconciliation, deposits, trial balance).
 
 ## Customer area
 
@@ -146,10 +168,15 @@ click "Confirm and send"  →  new Idempotency-Key (UUID)  →  attempt 1 ──
 ## Tests (`npm test`, Vitest, no browser)
 
 * `api/transfer.test.ts` – retry logic: same key on every retry (503, network error, timeout), `Retry-After`, no retry on
-  4xx, gives up after 3, 429, replay detection.
+  4xx, gives up after 3, 429, replay detection; 401 is final (never retried), 403 is a rejection.
 * `customer/customerText.test.tsx` – customer screens and messages never contain technical terms; masked accounts; the
   currency comes from the data.
 * `auth/routes.test.ts` – role routing and the session storage.
+* `auth/session.test.ts` – `authHeaders` with/without a session, expired session = signed out, `endSession` (note + event).
+* `auth/login.test.tsx` – login success/failure texts (same for any 401), the sign-in form (demo note, disabled button, no dropdown).
+* `api/client.test.ts` – Bearer header and JSON body, 401 clears the session (login 401 does not), 403 text.
+* `customer/recipient.test.ts` – full vs minimal recipient view, "Open another account" body (currency only).
+* `admin/accountAdmin.test.ts` – create-customer and open-account request bodies, validation, 409/400 texts.
 * `customer/finance.test.ts` – EMI, yearly repayment breakdown, fixed deposit maturity.
 * `admin/adminLogic.test.ts` – transfer filters (account/status/date), today-by-status KPIs, discrepancy counts, ledger check, notification counts.
 * `customer/statement.test.ts` – running balance, filters, per-day totals. `links.test.ts` – Jaeger/Loki links.

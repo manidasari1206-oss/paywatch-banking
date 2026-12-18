@@ -18,6 +18,8 @@ describe('customer screens never contain technical terms', () => {
     { kind: 'rejected', status: 400, problem: null, correlationId: null },
     { kind: 'rate-limited', retryAfterSeconds: 7, problem: { title: 'Too Many Requests' }, correlationId: 'abc' },
     { kind: 'gave-up', attempts: 3, reason: 'HTTP 503 Service Unavailable', problem: { title: 'Banking service unavailable' }, correlationId: 'abc' },
+    { kind: 'unauthorized', correlationId: 'abc' },
+    { kind: 'rejected', status: 403, problem: { reason: 'ACCESS_DENIED', detail: 'You are not allowed to do this.' }, correlationId: 'abc' },
   ];
 
   it('every failure message is plain language', () => {
@@ -34,6 +36,11 @@ describe('customer screens never contain technical terms', () => {
     expect(friendlyFailure({ kind: 'rate-limited', retryAfterSeconds: 7, problem: null, correlationId: null }).text)
       .toBe('Too many requests, try again in 7 seconds.');
     expect(friendlyFailure({ kind: 'gave-up', attempts: 3, reason: 'x', problem: null, correlationId: null }).canTryAgain).toBe(true);
+    const expired = friendlyFailure({ kind: 'unauthorized', correlationId: null });
+    expect(expired.text).toMatch(/session has expired/);
+    expect(expired.canTryAgain).toBe(false);   // sign in first, then send again
+    expect(friendlyFailure({ kind: 'rejected', status: 403, problem: { reason: 'ACCESS_DENIED' }, correlationId: null }).text)
+      .toMatch(/not allowed to send money from this account/);
     expect(friendlyFailure({ kind: 'rejected', status: 422, problem: { reason: 'INSUFFICIENT_FUNDS' }, correlationId: null }).canTryAgain).toBe(false);
   });
 
@@ -49,9 +56,10 @@ describe('customer screens never contain technical terms', () => {
 
   it('the confirm step and the success screen contain no technical terms', () => {
     const confirm = text(renderToStaticMarkup(
-      <ConfirmStep amount={25} currency="USD" fromAccount="ACC-1008" toAccount="ACC-1009" toLabel="Mum" note="rent"
+      <ConfirmStep amount={25} currency="USD" fromAccount="ACC-1008" toAccount="ACC-1009" toLabel="Mum" holderName="Bob Demo" note="rent"
                    busy={false} onConfirm={() => {}} onBack={() => {}} />));
     expect(confirm).toContain('You are sending');
+    expect(confirm).toContain('Sending to Bob Demo');
     expect(confirm).toContain('•••• 1009');
     expect(confirm).not.toContain('ACC-1009');   // account numbers are masked
     expect(confirm).not.toMatch(TECHNICAL);
@@ -59,11 +67,12 @@ describe('customer screens never contain technical terms', () => {
     for (const replay of [false, true]) {
       const html = text(renderToStaticMarkup(
         <SuccessScreen amount={25} currency="USD" whenIso="2026-12-16T12:10:55Z" reference="PW00000295"
-                       fromAccount="ACC-1008" toAccount="ACC-1009" status="COMPLETED" balanceAfter={944.46}
+                       fromAccount="ACC-1008" toAccount="ACC-1009" holderName="Bob Demo" status="COMPLETED" balanceAfter={944.46}
                        replay={replay} onDone={() => {}} onPrint={() => {}} />));
       expect(html).not.toMatch(TECHNICAL);
       expect(html).toContain('PayWatch Bank');
       expect(html).toContain('Reference number');
+      expect(html).toContain('Sent to Bob Demo');
       expect(html).toContain('PW00000295');
       expect(html).toContain('Successful');
       expect(html).toContain('Details for support');
@@ -76,7 +85,7 @@ describe('customer screens never contain technical terms', () => {
   });
 
   it('the currency comes from the data: no hardcoded symbol', () => {
-    const base = { amount: 10, whenIso: '2026-12-16T12:00:00Z', reference: 'PW1', fromAccount: 'A-1111', toAccount: 'B-2222',
+    const base = { amount: 10, whenIso: '2026-12-16T12:00:00Z', reference: 'PW1', fromAccount: 'A-1111', toAccount: 'B-2222', holderName: 'Bob Demo',
       status: 'COMPLETED', balanceAfter: null, replay: false, onDone: () => {}, onPrint: () => {} };
     const eur = text(renderToStaticMarkup(<SuccessScreen {...base} currency="EUR" />));
     const jpy = text(renderToStaticMarkup(<SuccessScreen {...base} currency="JPY" />));

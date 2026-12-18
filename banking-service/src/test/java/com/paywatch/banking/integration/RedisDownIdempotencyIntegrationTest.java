@@ -53,6 +53,7 @@ class RedisDownIdempotencyIntegrationTest extends AbstractIntegrationTest {
 
     private MvcResult postTransfer(String key, Account from, Account to) throws Exception {
         return mvc.perform(post("/api/v1/transfers")
+                .header("Authorization", adminBearer())
                 .header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"fromAccount\":\"%s\",\"toAccount\":\"%s\",\"amount\":15.00}"
