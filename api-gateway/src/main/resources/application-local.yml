@@ -1,0 +1,14 @@
+# Services run on the host (mvn spring-boot:run -Dspring-boot.run.profiles=local)
+gateway:
+  targets:
+    banking: ${BANKING_URL:http://localhost:8081}
+    # host-run notification-service listens on 8082. In container mode its published port is 8182
+    # (set NOTIFICATION_URL=http://localhost:8182 if only the services run in Docker and the gateway on the host).
+    notification: ${NOTIFICATION_URL:http://localhost:8082}
+    reconciliation: ${RECONCILIATION_URL:http://localhost:8083}
+
+# Only the local profile exports spans (to Jaeger). Without an endpoint, as in tests, nothing is sent.
+management:
+  otlp:
+    tracing:
+      endpoint: ${OTLP_TRACING_ENDPOINT:http://localhost:4318/v1/traces}

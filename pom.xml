@@ -26,5 +26,6 @@
     <module>banking-service</module>
     <module>notification-service</module>
     <module>reconciliation-service</module>
+    <module>api-gateway</module>
   </modules>
 </project>

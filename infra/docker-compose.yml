@@ -190,6 +190,26 @@ services:
       kafka: {condition: service_healthy}
       banking-service: {condition: service_healthy}   # it compares against banking's data
 
+  # Single entry point: http://localhost:8000. Routes by name to the three services (profile "docker").
+  api-gateway:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: api-gateway/Dockerfile
+    image: paywatch/api-gateway:local
+    container_name: paywatch-api-gateway
+    restart: unless-stopped
+    mem_limit: 384m
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../logs:/app/logs
+    depends_on:
+      redis: {condition: service_healthy}             # rate limiting (the gateway also works without it: fail open)
+      banking-service: {condition: service_healthy}
+      notification-service: {condition: service_healthy}
+      reconciliation-service: {condition: service_healthy}
+
 volumes:
   paywatch-pgdata:
   paywatch-prometheus-data:

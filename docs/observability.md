@@ -261,3 +261,19 @@ Each failed send adds an `outbox publish` span with an error to the original tra
 
 Note: with observation enabled, Spring Kafka's own timers (`spring_kafka_template_*`, `spring_kafka_listener_*`)
 have different tags than before. No dashboard or alert here uses them.
+
+# API gateway (Step 7)
+
+The gateway (`api-gateway`, :8000) follows the same three pillars; the details are in docs/api-gateway.md.
+
+| Pillar | What | Where |
+|---|---|---|
+| Metrics | `spring_cloud_gateway_requests_seconds_*{routeId,httpStatusCode,outcome}`, `gateway_ratelimit_redis_unavailable_total`, `http_server_requests_*` | scrape target `api-gateway` in both Prometheus configs; dashboard row "API gateway" at the bottom of "PayWatch Overview" |
+| Logs | `api-gateway.log`, `event=GATEWAY_REQUEST route=... status=... durationMs=...`, `GATEWAY_FALLBACK`, `GATEWAY_ERROR`, `RATE_LIMIT_REDIS_UNAVAILABLE` | Loki label `service=api-gateway`. The Alloy level stage and the two "PayWatch Logs" queries use `.+-service\|api-gateway`. Restart Alloy once after the change. |
+| Traces | the gateway's server span is the root; its client span is the parent of banking's server span | Jaeger service `api-gateway`, tag `correlationId` |
+
+PromQL of the row: requests per second `sum by (routeId, httpStatusCode) (rate(spring_cloud_gateway_requests_seconds_count{application="api-gateway"}[1m]))`;
+429s `sum by (routeId) (increase(spring_cloud_gateway_requests_seconds_count{application="api-gateway",httpStatusCode="429"}[1m]))`.
+Requests that match no route (404) are not in the gateway metric; they are in `http_server_requests_seconds_count{application="api-gateway",status="404"}`.
+Alert `GatewayRateLimiterWithoutRedis`: the gateway let requests through because Redis was unreachable.
+Useful LogQL: `{service="api-gateway"} |= "event=GATEWAY_REQUEST" | regexp "status=(?P<status>\\d+)" | status >= 500`.

@@ -158,7 +158,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (event) (count_over_time({service=~\".+-service\"} |= \"event=\" | regexp \"event=(?P<event>[A-Z_]+)\" [$__auto]))",
+          "expr": "sum by (event) (count_over_time({service=~\".+-service|api-gateway\"} |= \"event=\" | regexp \"event=(?P<event>[A-Z_]+)\" [$__auto]))",
           "queryType": "range",
           "legendFormat": "{{event}}"
         }
@@ -212,7 +212,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service=~\".+-service\"} |~ \"event=(EVENT_DEAD_LETTERED|RECON_RUN_FAILED|OUTBOX_PUBLISH_FAILED|OUTBOX_PUBLISHER_ERROR|OUTBOX_PUBLISHER_BACKOFF)\"",
+          "expr": "{service=~\".+-service|api-gateway\"} |~ \"event=(EVENT_DEAD_LETTERED|RECON_RUN_FAILED|OUTBOX_PUBLISH_FAILED|OUTBOX_PUBLISHER_ERROR|OUTBOX_PUBLISHER_BACKOFF)\"",
           "queryType": "range"
         }
       ],

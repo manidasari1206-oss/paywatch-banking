@@ -1,0 +1,138 @@
+server:
+  port: 8000
+
+spring:
+  application:
+    name: api-gateway
+  # Keeps the trace context when a reactive chain hops threads (WebFlux has no thread-per-request)
+  reactor:
+    context-propagation: auto
+  data:
+    redis:                               # paywatch-redis, used only for rate limiting
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 500ms                     # fail fast (the default is 60 s): Redis must never stall a request
+      connect-timeout: 500ms
+  cloud:
+    discovery:
+      client:
+        composite-indicator:
+          enabled: false                 # no service registry here: its health entry would only say UNKNOWN
+    gateway:
+      httpclient:
+        connect-timeout: 2000            # ms: a service that is not there is noticed in 2 s
+        # Longer than banking-service's 30 s wait for a database connection, so the gateway never gives up
+        # before banking has answered (with its own 503). The circuit breaker's time limit is longer still.
+        response-timeout: 45s
+        pool:
+          # Give up an idle connection before the service does (Tomcat closes idle ones after 20 s), otherwise the
+          # next request can pick a connection the other side already closed and fail with "connection reset".
+          max-idle-time: 10s
+      globalcors:
+        cors-configurations:
+          '[/**]':
+            allowed-origins:             # the future UI (Vite dev server and a second dev port)
+              - http://localhost:5173
+              - http://localhost:3001
+            allowed-methods: [GET, POST, OPTIONS]
+            allowed-headers: "*"         # includes Idempotency-Key and X-Correlation-Id
+            exposed-headers: [X-Correlation-Id, Retry-After, X-RateLimit-Remaining, X-RateLimit-Burst-Capacity]
+            max-age: 3600
+      routes:
+        # POST /transfers moves money: its own, stricter rate limit. It must come before the general banking route.
+        - id: banking-transfer-create
+          uri: ${gateway.targets.banking}
+          predicates:
+            - Path=/api/v1/transfers
+            # OPTIONS too: a browser's CORS preflight for POST must find a route, or it is answered with 403.
+            # A preflight is answered by the CORS handling and never reaches the rate limiter or banking.
+            - Method=POST,OPTIONS
+          filters:
+            - name: RequestRateLimiter
+              args:
+                rate-limiter: "#{@transfersRateLimiter}"
+                key-resolver: "#{@ipKeyResolver}"
+            - name: CircuitBreaker
+              args:
+                name: banking
+                fallbackUri: forward:/fallback/banking
+
+        # Deposits are POST /api/v1/accounts/{n}/deposits, so /accounts/** covers them.
+        # /ledger/** is banking's trial balance report.
+        # NOT here: /api/v1/reconciliation/** of banking-service (internal, see docs/api-gateway.md)
+        - id: banking
+          uri: ${gateway.targets.banking}
+          predicates:
+            - Path=/api/v1/customers/**,/api/v1/accounts/**,/api/v1/transfers/**,/api/v1/ledger/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                rate-limiter: "#{@readsRateLimiter}"
+                key-resolver: "#{@ipKeyResolver}"
+            - name: CircuitBreaker
+              args:
+                name: banking
+                fallbackUri: forward:/fallback/banking
+
+        - id: notification
+          uri: ${gateway.targets.notification}
+          predicates:
+            - Path=/api/v1/notifications/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                rate-limiter: "#{@readsRateLimiter}"
+                key-resolver: "#{@ipKeyResolver}"
+
+        # Only the three public paths of reconciliation-service. Same path prefix as banking's internal
+        # endpoints, which is why the paths are listed one by one instead of /api/v1/reconciliation/**.
+        - id: reconciliation
+          uri: ${gateway.targets.reconciliation}
+          predicates:
+            - Path=/api/v1/reconciliation/run,/api/v1/reconciliation/runs,/api/v1/reconciliation/discrepancies
+          filters:
+            - name: RequestRateLimiter
+              args:
+                rate-limiter: "#{@readsRateLimiter}"
+                key-resolver: "#{@ipKeyResolver}"
+
+gateway:
+  rate-limit:
+    # token bucket per client IP and route: replenish = tokens per second, burst = bucket size
+    transfers:
+      replenish-rate: 2
+      burst-capacity: 5
+    reads:
+      replenish-rate: 20
+      burst-capacity: 40
+  circuit-breaker:
+    sliding-window-size: 10
+    minimum-calls: 5
+    failure-rate-threshold: 50
+    open-state-duration: 10s
+    half-open-calls: 3
+    time-limit: 50s                      # must be longer than spring.cloud.gateway.httpclient.response-timeout
+  dns:
+    port: 8082                           # container port of notification-service, for lb://notification-service
+
+app:
+  # Directory of api-gateway.log. Absolute on purpose: independent of the working directory.
+  log-dir: ${PAYWATCH_LOG_DIR:C:/paywatch/logs}
+
+management:
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING:1.0}   # every request locally; lower it with the env variable
+  metrics:
+    tags:
+      application: ${spring.application.name}   # every metric carries application=<service>
+  health:
+    redis:
+      enabled: false                     # the gateway runs fine without Redis (fail open), so it must not report DOWN
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always

@@ -34,3 +34,9 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "{{ $labels.job }} ({{ $labels.instance }}) is not answering Prometheus scrapes"
+
+      - alert: GatewayRateLimiterWithoutRedis
+        expr: increase(gateway_ratelimit_redis_unavailable_total[1m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "api-gateway cannot reach Redis: requests are let through without a rate limit"

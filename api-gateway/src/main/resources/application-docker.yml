@@ -1,0 +1,18 @@
+# Active with SPRING_PROFILES_ACTIVE=docker (set by the Dockerfile and docker-compose.yml).
+# Container names are the host names on the compose network. Nothing secret here.
+spring:
+  data:
+    redis:
+      host: redis
+
+gateway:
+  targets:
+    banking: http://banking-service:8081
+    # lb:// = ask DNS for every replica of the name and rotate between them (see DnsServiceInstanceListSupplier)
+    notification: lb://notification-service
+    reconciliation: http://reconciliation-service:8083
+
+management:
+  otlp:
+    tracing:
+      endpoint: http://jaeger:4318/v1/traces

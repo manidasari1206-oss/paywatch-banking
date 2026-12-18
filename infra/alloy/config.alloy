@@ -40,7 +40,7 @@ loki.process "paywatch" {
 
   // Application logs: "2026-12-14 12:19:53.560 INFO  [...] logger - message", timestamps are UTC
   stage.match {
-    selector = "{service=~\".+-service\"}"
+    selector = "{service=~\".+-service|api-gateway\"}"
 
     stage.regex {
       expression = "^(?P<ts>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}) (?P<level>[A-Z]+)"

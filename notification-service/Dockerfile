@@ -6,11 +6,12 @@
 # ---- 1. build: Maven compiles the service; the jar is split into layers ----
 FROM maven:3.9.9-eclipse-temurin-17 AS build
 WORKDIR /build
-# The parent pom lists all three modules, so Maven needs every module's pom even to build one of them
+# The parent pom lists all four modules, so Maven needs every module's pom even to build one of them
 COPY pom.xml ./
 COPY banking-service/pom.xml banking-service/
 COPY notification-service/pom.xml notification-service/
 COPY reconciliation-service/pom.xml reconciliation-service/
+COPY api-gateway/pom.xml api-gateway/
 COPY notification-service/src notification-service/src
 # The cache mount keeps ~/.m2 between builds: only the first build downloads dependencies
 RUN --mount=type=cache,target=/root/.m2 \

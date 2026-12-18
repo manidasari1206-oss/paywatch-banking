@@ -19,9 +19,10 @@ Nothing about host-run changed. `docker compose up -d` (no profile) still starts
 | banking-service | 8081 | same as host-run |
 | reconciliation-service | 8083 | same as host-run |
 | notification-service | **8182** (8183, 8184, 8185 for more instances) | not 8082: see "Scaling" |
+| api-gateway | 8000 | Step 7: the single entry point, see docs/api-gateway.md. Routes to the three services by container name; notification through Docker DNS, so every scaled instance gets requests |
 
 Infrastructure ports are unchanged (Postgres 5432, Redis 6379, Kafka 9092, Kafka UI 8080, Grafana 3000, Prometheus 9090, Loki 3100, Alloy 12345, Jaeger 16686 and 4318).
-**Stop the host-run services first**: they hold 8081 and 8083, and they would join the same Kafka consumer groups.
+**Stop the host-run services first** (including a host-run gateway on 8000): they hold 8081, 8083 and 8000, and they would join the same Kafka consumer groups.
 
 ## One-time setup
 
@@ -81,7 +82,7 @@ If Prometheus has the wrong config for the mode you are in, its targets show as 
 - **Memory limits:** banking 640 MB, notification 512 MB, reconciliation 512 MB. Measured use: about 400, 270 and 230 MB. Docker Desktop here has only about 3.6 GB in total, so the whole stack is tight: stop Kafka UI or Grafana if you run short.
 
 ### Metrics
-`prometheus-docker.yml` scrapes `banking-service:8081`, `reconciliation-service:8083` (static names, so a stopped container shows as `up = 0` and fires `ServiceDown`) and `notification-service:8082` through DNS service discovery (every instance when scaled). The metric labels are the same, so the dashboards and alert rules work unchanged. One difference: for notification, if **all** its containers are gone the target disappears instead of showing `up = 0`, so `ServiceDown` does not fire for it.
+`prometheus-docker.yml` scrapes `banking-service:8081`, `reconciliation-service:8083`, `api-gateway:8000` (static names, so a stopped container shows as `up = 0` and fires `ServiceDown`) and `notification-service:8082` through DNS service discovery (every instance when scaled). The metric labels are the same, so the dashboards and alert rules work unchanged. One difference: for notification, if **all** its containers are gone the target disappears instead of showing `up = 0`, so `ServiceDown` does not fire for it.
 
 ### Tracing
 The `docker` profile sends spans to `http://jaeger:4318/v1/traces`. Search in Jaeger as before.
