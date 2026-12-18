@@ -20,7 +20,7 @@ Order matters: the first match wins.
 | Route id | Matches | Goes to | Rate limit | Circuit breaker |
 |---|---|---|---|---|
 | `banking-transfer-create` | `POST /api/v1/transfers` | banking-service | **transfers** bucket | yes |
-| `banking` | `/api/v1/customers/**`, `/api/v1/accounts/**` (includes `/accounts/{n}/deposits` and `/statement`), `/api/v1/transfers/**` (GET by id), `/api/v1/ledger/**` | banking-service | reads bucket | yes |
+| `banking` | `/api/v1/customers/**`, `/api/v1/accounts/**` (includes `/accounts/{n}/deposits` and `/statement`), `/api/v1/transfers/**` (GET by id) and the read-only lists `GET /api/v1/customers`, `GET /api/v1/customers/{id}/accounts`, `GET /api/v1/transfers` (added for the web UI, Step 8b, no gateway route change needed), `/api/v1/ledger/**` | banking-service | reads bucket | yes |
 | `notification` | `/api/v1/notifications/**` | notification-service | reads bucket | no |
 | `reconciliation` | `/api/v1/reconciliation/run`, `/runs`, `/discrepancies` | reconciliation-service | reads bucket | no |
 
@@ -100,7 +100,7 @@ There is deliberately **no automatic retry** of POSTs in the gateway.
 503 service unreachable (notification, reconciliation), 504 no answer in time.
 
 **CORS.** Allowed origins `http://localhost:5173` and `http://localhost:3001`, methods GET/POST/OPTIONS, any request header
-(so `Idempotency-Key` and `X-Correlation-Id` work), exposed response headers `X-Correlation-Id`, `Retry-After`, `X-RateLimit-*`.
+(so `Idempotency-Key` and `X-Correlation-Id` work), exposed response headers `X-Correlation-Id`, `Retry-After`, `Idempotent-Replay` (Step 8b: so the browser can tell a replay), `X-RateLimit-*`.
 A preflight is answered by the gateway itself and is not counted against the rate limit. The services do not need CORS settings.
 
 ## Failure behaviour

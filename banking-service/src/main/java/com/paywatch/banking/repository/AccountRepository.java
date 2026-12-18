@@ -13,6 +13,9 @@ public interface AccountRepository extends JpaRepository<Account, Long> {
 
     Optional<Account> findByAccountNumber(String accountNumber);
 
+    /** Read-only: the accounts of one customer, in opening order. */
+    java.util.List<Account> findByCustomerIdOrderById(Long customerId);
+
     /** Id only, so no Account entity gets cached before we lock it (a cached copy could be stale). */
     @Query("select a.id from Account a where a.accountNumber = :accountNumber")
     Optional<Long> findIdByAccountNumber(@Param("accountNumber") String accountNumber);

@@ -38,6 +38,8 @@ class GatewayRoutesTest {
 
     @BeforeEach
     void clean() throws InterruptedException {
+        // requests recorded by earlier tests must not be mistaken for this test's request
+        while (Downstreams.BANKING.takeRequest(10, TimeUnit.MILLISECONDS) != null) { /* drain */ }
         // rate limit counters from other tests must not leak in. The first Redis command of a new connection can
         // exceed the 500 ms timeout on a busy machine, so try a few times.
         for (int attempt = 1; ; attempt++) {
@@ -169,7 +171,27 @@ class GatewayRoutesTest {
                 .expectBody().jsonPath("$.correlationId").isEqualTo("err-1");
     }
 
+    @Test
+    void theNewReadOnlyListEndpointsAreRoutedToBanking() {
+        for (String path : new String[]{"/api/v1/customers", "/api/v1/customers/3/accounts", "/api/v1/transfers"}) {
+            String uri = path + (path.endsWith("transfers") ? "?account=ACC-1&status=COMPLETED" : "");
+            client.get().uri(uri).exchange()
+                    .expectStatus().isOk()
+                    .expectBody().jsonPath("$.service").isEqualTo("banking").jsonPath("$.path").isEqualTo(uri);
+        }
+    }
+
     // ---- CORS ----
+
+    @Test
+    void theBrowserMayReadTheReplayRetryAfterAndCorrelationHeaders() {
+        realClient().get().uri("/api/v1/customers/1")
+                .header("Origin", "http://localhost:3001")
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().value("Access-Control-Expose-Headers", v -> assertThat(v)
+                        .contains("Idempotent-Replay").contains("Retry-After").contains("X-Correlation-Id"));
+    }
 
     @Test
     void corsPreflightIsAnsweredForTheUiOrigins() {

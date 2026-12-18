@@ -13,3 +13,7 @@ out/
 *.log
 .DS_Store
 logs/
+# UI (node)
+node_modules/
+ui/dist/
+*.tsbuildinfo

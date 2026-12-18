@@ -46,6 +46,15 @@ public class AccountService {
         return accounts.findByAccountNumber(accountNumber).orElseThrow(() -> unknown(accountNumber));
     }
 
+    /** Read-only: all accounts of one customer (404 if the customer does not exist). */
+    @Transactional(readOnly = true)
+    public java.util.List<Account> forCustomer(Long customerId) {
+        if (!customers.existsById(customerId)) {
+            throw new BusinessRejectionException(RejectReason.CUSTOMER_NOT_FOUND, "Customer " + customerId + " not found");
+        }
+        return accounts.findByCustomerIdOrderById(customerId);
+    }
+
     @Transactional(readOnly = true)
     public PageResponse<StatementLineDto> statement(String accountNumber, int page, int size) {
         Account account = get(accountNumber);

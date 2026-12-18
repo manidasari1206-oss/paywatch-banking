@@ -1,5 +1,9 @@
 package com.paywatch.banking.service;
 
+import com.paywatch.banking.dto.PageResponse;
+import com.paywatch.banking.dto.CustomerResponse;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import com.paywatch.banking.domain.Customer;
 import com.paywatch.banking.dto.CreateCustomerRequest;
 import com.paywatch.banking.exception.BusinessRejectionException;
@@ -34,6 +38,13 @@ public class CustomerService {
         // Log the id only, never name or email
         log.info("event=CUSTOMER_CREATED customerId={}", saved.getId());
         return saved;
+    }
+
+    /** Read-only: customers ordered by id, for the demo sign-in list. */
+    @Transactional(readOnly = true)
+    public PageResponse<CustomerResponse> list(int page, int size) {
+        var paging = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100), Sort.by("id"));
+        return PageResponse.from(customers.findAll(paging).map(CustomerResponse::from));
     }
 
     @Transactional(readOnly = true)

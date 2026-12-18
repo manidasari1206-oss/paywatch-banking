@@ -1,11 +1,15 @@
 package com.paywatch.banking.web;
 
 import com.paywatch.banking.common.Idempotency;
+import com.paywatch.banking.domain.TransferStatus;
+import com.paywatch.banking.dto.PageResponse;
 import com.paywatch.banking.dto.TransferRequest;
 import com.paywatch.banking.dto.TransferResponse;
 import com.paywatch.banking.idempotency.IdempotentResponse;
 import com.paywatch.banking.idempotency.IdempotentTransferHandler;
+import com.paywatch.banking.service.TransferQueryService;
 import com.paywatch.banking.service.TransferService;
+import jakarta.validation.constraints.Pattern;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -28,8 +32,11 @@ public class TransferController {
 
     private final TransferService transfers;
     private final IdempotentTransferHandler idempotentTransfers;
+    private final TransferQueryService queries;
 
-    public TransferController(TransferService transfers, IdempotentTransferHandler idempotentTransfers) {
+    public TransferController(TransferService transfers, IdempotentTransferHandler idempotentTransfers,
+                              TransferQueryService queries) {
+        this.queries = queries;
         this.transfers = transfers;
         this.idempotentTransfers = idempotentTransfers;
     }
@@ -77,6 +84,16 @@ public class TransferController {
             response.location(URI.create("/api/v1/transfers/" + result.transferId()));
         }
         return response.body(result.body());
+    }
+
+    @Operation(summary = "Read-only list of transfers, newest first; optional account (from or to) and status filters")
+    @GetMapping
+    public PageResponse<TransferResponse> list(
+            @RequestParam(required = false) @Pattern(regexp = "[A-Za-z0-9-]{1,20}") String account,
+            @RequestParam(required = false) TransferStatus status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return queries.list(account, status, page, size);
     }
 
     @GetMapping("/{id}")

@@ -36,7 +36,7 @@ spring:
               - http://localhost:3001
             allowed-methods: [GET, POST, OPTIONS]
             allowed-headers: "*"         # includes Idempotency-Key and X-Correlation-Id
-            exposed-headers: [X-Correlation-Id, Retry-After, X-RateLimit-Remaining, X-RateLimit-Burst-Capacity]
+            exposed-headers: [X-Correlation-Id, Retry-After, Idempotent-Replay, X-RateLimit-Remaining, X-RateLimit-Burst-Capacity]
             max-age: 3600
       routes:
         # POST /transfers moves money: its own, stricter rate limit. It must come before the general banking route.

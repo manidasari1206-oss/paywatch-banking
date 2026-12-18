@@ -210,6 +210,19 @@ services:
       notification-service: {condition: service_healthy}
       reconciliation-service: {condition: service_healthy}
 
+  # The web UI: static files served by nginx. The browser (not this container) calls the gateway on localhost:8000,
+  # so the UI needs no depends_on; it only shows errors until the gateway is up.
+  ui:
+    profiles: ["app"]
+    build:
+      context: ../ui
+    image: paywatch/ui:local
+    container_name: paywatch-ui
+    restart: unless-stopped
+    mem_limit: 64m
+    ports:
+      - "3001:8080"                            # 3001 is allowed by the gateway's CORS settings (5173 is the dev server)
+
 volumes:
   paywatch-pgdata:
   paywatch-prometheus-data:
