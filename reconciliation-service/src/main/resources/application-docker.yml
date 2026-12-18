@@ -1,0 +1,20 @@
+# Active with SPRING_PROFILES_ACTIVE=docker (set by the Dockerfile and docker-compose.yml).
+# Container names are the host names on the compose network. Nothing secret here: the password comes from infra/.env.
+spring:
+  datasource:
+    url: jdbc:postgresql://postgres:5432/recon_db
+    username: ${DB_USER:paywatch}
+    password: ${DB_PASSWORD}          # no default on purpose: the container must not start without it
+  kafka:
+    bootstrap-servers: kafka:29092    # the INTERNAL listener; localhost:9092 is only for programs on the host
+
+management:
+  otlp:
+    tracing:
+      endpoint: http://jaeger:4318/v1/traces
+
+recon:
+  grace-seconds: 20                   # same values as the local profile (the same databases are used)
+  min-transfer-id: 10                 # transfers made before Step 2B (the outbox) never had an event
+  banking:
+    base-url: http://banking-service:8081

@@ -1,0 +1,21 @@
+# Active with SPRING_PROFILES_ACTIVE=docker (set by the Dockerfile and docker-compose.yml).
+# Container names are the host names on the compose network. Nothing secret here: the password comes from infra/.env.
+spring:
+  datasource:
+    url: jdbc:postgresql://postgres:5432/notification_db
+    username: ${DB_USER:paywatch}
+    password: ${DB_PASSWORD}          # no default on purpose: the container must not start without it
+  data:
+    redis:
+      host: redis
+  kafka:
+    bootstrap-servers: kafka:29092    # the INTERNAL listener; localhost:9092 is only for programs on the host
+
+management:
+  otlp:
+    tracing:
+      endpoint: http://jaeger:4318/v1/traces
+
+notification:
+  rate-limit:
+    max-per-minute: 3                 # same low value as the local profile, so SUPPRESSED is easy to see

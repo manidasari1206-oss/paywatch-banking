@@ -31,7 +31,7 @@ services:
       - "5432:5432"
     environment:
       POSTGRES_USER: paywatch
-      POSTGRES_PASSWORD: paywatch
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy infra/.env.example to infra/.env}
       POSTGRES_DB: postgres
     volumes:
       - paywatch-pgdata:/var/lib/postgresql/data
@@ -71,7 +71,8 @@ services:
     ports:
       - "9090:9090"
     volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # prometheus.yml = services on the host, prometheus-docker.yml = services as containers (see .env)
+      - ./prometheus/${PROMETHEUS_CONFIG:-prometheus.yml}:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - paywatch-prometheus-data:/prometheus
     extra_hosts:
@@ -126,6 +127,68 @@ services:
     ports:
       - "16686:16686"                          # UI
       - "4318:4318"                            # OTLP over HTTP, used by the services on the host
+
+  # ---- the three services as containers: only with "docker compose --profile app up -d --build" ----
+  # They need the host ports 8081 and 8083 (and 8182 for notification): stop the host-run services first.
+  banking-service:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: banking-service/Dockerfile
+    image: paywatch/banking-service:local
+    container_name: paywatch-banking-service
+    restart: unless-stopped
+    mem_limit: 640m
+    environment:
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?copy infra/.env.example to infra/.env}
+    ports:
+      - "8081:8081"
+    volumes:
+      - ../logs:/app/logs                      # C:\paywatch\logs: the folder Alloy already reads
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  notification-service:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: notification-service/Dockerfile
+    image: paywatch/notification-service:local
+    # No container_name and no single fixed host port: that is what lets "--scale notification-service=2" work
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?copy infra/.env.example to infra/.env}
+    ports:
+      - "8182-8185:8082"                       # one host port per instance (8082 itself is kept free for host-run mode)
+    volumes:
+      - ../logs:/app/logs
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  reconciliation-service:
+    profiles: ["app"]
+    build:
+      context: ..
+      dockerfile: reconciliation-service/Dockerfile
+    image: paywatch/reconciliation-service:local
+    container_name: paywatch-reconciliation-service
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?copy infra/.env.example to infra/.env}
+    ports:
+      - "8083:8083"
+    volumes:
+      - ../logs:/app/logs
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      banking-service: {condition: service_healthy}   # it compares against banking's data
 
 volumes:
   paywatch-pgdata:

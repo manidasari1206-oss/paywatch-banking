@@ -1,0 +1,12 @@
+# Keeps the build context small and keeps secrets and local data out of images
+**/target
+**/logs
+**/*.log
+.git
+.idea
+**/*.iml
+**/.env
+**/.env.*
+infra
+docs
+scripts
