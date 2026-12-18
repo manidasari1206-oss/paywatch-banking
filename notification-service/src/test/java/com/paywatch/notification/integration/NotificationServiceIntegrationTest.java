@@ -1,0 +1,308 @@
+package com.paywatch.notification.integration;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.paywatch.notification.consumer.TransferCompletedListener;
+import com.paywatch.notification.consumer.TransferEventHandler;
+import com.paywatch.notification.consumer.Topics;
+import com.paywatch.notification.domain.Notification;
+import com.paywatch.notification.domain.NotificationType;
+import com.paywatch.notification.repository.NotificationRepository;
+import com.paywatch.notification.repository.ProcessedEventRepository;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.MessageListenerContainer;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.kafka.KafkaContainer;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+
+/**
+ * One Spring context, one Postgres, one Kafka. Everything runs in a single class on purpose: two cached contexts
+ * would both join the consumer group and split the partitions between them.
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+class NotificationServiceIntegrationTest {
+
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16");
+    static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:3.8.0");
+
+    static {
+        POSTGRES.start();
+        KAFKA.start();
+    }
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
+        registry.add("notification.retry.backoff-ms", () -> "300");   // same 3 retries, just faster than 1 s
+    }
+
+    @Autowired
+    KafkaTemplate<String, String> kafka;
+    @Autowired
+    NotificationRepository notifications;
+    @Autowired
+    ProcessedEventRepository processedEvents;
+    @Autowired
+    KafkaListenerEndpointRegistry registry;
+    @Autowired
+    MeterRegistry metrics;
+    @Autowired
+    MockMvc mvc;
+    @Autowired
+    ObjectMapper json;
+    @Value("${spring.kafka.consumer.group-id}")
+    String groupId;
+    @SpyBean
+    TransferEventHandler handler;   // real behaviour unless a test stubs it
+
+    @AfterEach
+    void resetSpy() {
+        Mockito.reset(handler);
+    }
+
+    // (a)
+    @Test
+    void oneEventCreatesExactlyTwoNotifications() throws Exception {
+        String from = account(), to = account();
+        UUID eventId = UUID.randomUUID();
+
+        publish(from, eventId, from, to, "12.34");
+        awaitProcessed(eventId);
+
+        List<Notification> saved = notifications.findByEvent(eventId);
+        assertThat(saved).hasSize(2);
+        Notification debit = saved.stream().filter(n -> n.type() == NotificationType.DEBIT).findFirst().orElseThrow();
+        Notification credit = saved.stream().filter(n -> n.type() == NotificationType.CREDIT).findFirst().orElseThrow();
+        assertThat(debit.recipientAccount()).isEqualTo(from);
+        assertThat(credit.recipientAccount()).isEqualTo(to);
+        assertThat(debit.message()).contains("12.34 USD").contains(to);
+        assertThat(credit.message()).contains("12.34 USD").contains(from);
+        assertThat(saved).allSatisfy(n -> {
+            assertThat(n.status()).isEqualTo("SENT");
+            assertThat(n.channel()).isEqualTo("LOG");
+        });
+        awaitNoLag();   // and the offset was committed after the DB commit
+    }
+
+    // (b)
+    @Test
+    void theSameEventPublishedTwiceStillGivesTwoNotifications() throws Exception {
+        String from = account(), to = account();
+        UUID eventId = UUID.randomUUID();
+        double duplicatesBefore = duplicates();
+
+        publish(from, eventId, from, to, "5.00");
+        publish(from, eventId, from, to, "5.00");   // exactly the same event again
+        await().atMost(Duration.ofSeconds(30)).until(() -> duplicates() >= duplicatesBefore + 1);
+
+        assertThat(notifications.findByEvent(eventId)).hasSize(2);
+        awaitNoLag();
+    }
+
+    // (c)
+    @Test
+    void afterARestartTheConsumerCatchesUpFromTheCommittedOffset() throws Exception {
+        String from = account(), to = account();
+        UUID first = UUID.randomUUID();
+        publish(from, first, from, to, "1.00");
+        awaitProcessed(first);
+        awaitNoLag();
+        double duplicatesBefore = duplicates();
+
+        MessageListenerContainer container = registry.getListenerContainer(TransferCompletedListener.LISTENER_ID);
+        container.stop();   // consumer stopped
+        List<UUID> missed = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        for (UUID id : missed) {
+            publish(from, id, from, to, "2.00");
+        }
+        Thread.sleep(3000);
+        assertThat(missed).noneMatch(processedEvents::exists);   // nobody is reading
+
+        container.start();
+        for (UUID id : missed) {
+            awaitProcessed(id);
+        }
+
+        assertThat(missed).allSatisfy(id -> assertThat(notifications.findByEvent(id)).hasSize(2));
+        assertThat(duplicates()).isEqualTo(duplicatesBefore);   // it did NOT start over from offset 0
+        awaitNoLag();
+    }
+
+    // (d)
+    @Test
+    void invalidJsonGoesStraightToTheDltAndTheNextValidMessageIsStillProcessed() throws Exception {
+        String from = account(), to = account();
+        String badPayload = "{this is not json " + UUID.randomUUID();
+        UUID next = UUID.randomUUID();
+        double duplicatesBefore = duplicates();
+
+        // same key = same partition, so the valid message queues up right behind the bad one
+        kafka.send(new ProducerRecord<>(Topics.TRANSFERS_COMPLETED, from, badPayload)).get();
+        publish(from, next, from, to, "7.00");
+
+        awaitProcessed(next);   // not blocked by the poison message
+        List<ConsumerRecord<String, String>> dead = readTopic(Topics.TRANSFERS_COMPLETED_DLT, badPayload);
+        assertThat(dead).hasSize(1);
+        assertThat(dead.get(0).key()).isEqualTo(from);
+        assertThat(notifications.findByEvent(next)).hasSize(2);
+        assertThat(duplicates()).isEqualTo(duplicatesBefore);
+        awaitNoLag();   // the bad message's offset was committed too, so it is not read again after a restart
+    }
+
+    // (e)
+    @Test
+    void crashAfterTheDbCommitBeforeTheAckRedeliversTheEventAndItIsSkippedAsDuplicate() throws Exception {
+        String from = account(), to = account();
+        UUID eventId = UUID.randomUUID();
+        double duplicatesBefore = duplicates();
+        // 1st delivery: do the real work (DB commit), then "crash" before the offset can be acknowledged.
+        // 2nd delivery: real behaviour.
+        doAnswer(inv -> {
+            inv.callRealMethod();
+            throw new IllegalStateException("simulated crash after DB commit, before ack");
+        }).doCallRealMethod().when(handler).handle(eq(eventId.toString()), any());
+
+        publish(from, eventId, from, to, "9.99");
+
+        await().atMost(Duration.ofSeconds(30)).until(() -> duplicates() >= duplicatesBefore + 1);
+        verify(handler, times(2)).handle(eq(eventId.toString()), any());   // delivered twice
+        assertThat(notifications.findByEvent(eventId)).hasSize(2);          // but handled once
+        awaitNoLag();                                                        // the 2nd delivery was acked
+    }
+
+    @Test
+    void apiListsNotificationsNewestFirst() throws Exception {
+        String from = account(), to = account();
+        UUID e1 = UUID.randomUUID(), e2 = UUID.randomUUID();
+        publish(from, e1, from, to, "1.11");
+        awaitProcessed(e1);
+        publish(from, e2, from, to, "2.22");
+        awaitProcessed(e2);
+
+        String body = mvc.perform(get("/api/v1/notifications").param("account", from))
+                .andReturn().getResponse().getContentAsString();
+
+        var list = json.readTree(body);
+        assertThat(list).hasSize(2);
+        assertThat(list.get(0).get("message").asText()).contains("2.22");   // newest first
+        assertThat(list.get(1).get("message").asText()).contains("1.11");
+        assertThat(list.get(0).get("type").asText()).isEqualTo("DEBIT");
+        assertThat(mvc.perform(get("/api/v1/notifications").param("account", "bad account!"))
+                .andReturn().getResponse().getStatus()).isEqualTo(400);
+        assertThat(mvc.perform(get("/actuator/health")).andReturn().getResponse().getStatus()).isEqualTo(200);
+    }
+
+    // ---- helpers ----
+
+    private static String account() {
+        return "ACC-" + ThreadLocalRandom.current().nextInt(10_000_000, 99_999_999);
+    }
+
+    private double duplicates() {
+        return metrics.get("notification.events.duplicate").counter().count();
+    }
+
+    private void awaitProcessed(UUID eventId) {
+        await().atMost(Duration.ofSeconds(60)).until(() -> processedEvents.exists(eventId));
+    }
+
+    /** Publishes a TransferCompleted message the way banking-service's outbox does (key = from account, headers). */
+    private void publish(String key, UUID eventId, String from, String to, String amount) throws Exception {
+        String correlationId = "it-" + UUID.randomUUID();
+        String payload = json.writeValueAsString(Map.of(
+                "eventId", eventId.toString(), "transferId", 1, "fromAccount", from, "toAccount", to,
+                "amount", amount, "currency", "USD", "journalEntryId", 1,
+                "correlationId", correlationId, "occurredAt", "2026-12-09T10:00:00Z"));
+        ProducerRecord<String, String> record = new ProducerRecord<>(Topics.TRANSFERS_COMPLETED, key, payload);
+        record.headers().add("eventId", eventId.toString().getBytes(StandardCharsets.UTF_8));
+        record.headers().add("correlationId", correlationId.getBytes(StandardCharsets.UTF_8));
+        kafka.send(record).get();
+    }
+
+    /** Total lag of our consumer group over all partitions: 0 means every offset has been committed. */
+    private void awaitNoLag() {
+        await().atMost(Duration.ofSeconds(30)).until(() -> lag() == 0);
+    }
+
+    private long lag() throws Exception {
+        try (AdminClient admin = AdminClient.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()))) {
+            Map<TopicPartition, OffsetAndMetadata> committed =
+                    admin.listConsumerGroupOffsets(groupId).partitionsToOffsetAndMetadata().get();
+            Map<TopicPartition, OffsetSpec> latest = new java.util.HashMap<>();
+            for (int p = 0; p < Topics.PARTITIONS; p++) {
+                latest.put(new TopicPartition(Topics.TRANSFERS_COMPLETED, p), OffsetSpec.latest());
+            }
+            long lag = 0;
+            for (var end : admin.listOffsets(latest).all().get().entrySet()) {
+                OffsetAndMetadata c = committed.get(end.getKey());
+                lag += end.getValue().offset() - (c == null ? 0 : c.offset());
+            }
+            return lag;
+        }
+    }
+
+    /** Reads a whole topic from the start and returns the records whose value equals {@code value}. */
+    private List<ConsumerRecord<String, String>> readTopic(String topic, String value) {
+        Properties p = new Properties();
+        p.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers());
+        p.put(ConsumerConfig.GROUP_ID_CONFIG, "it-" + UUID.randomUUID());
+        p.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        List<ConsumerRecord<String, String>> found = new ArrayList<>();
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(p)) {
+            consumer.subscribe(List.of(topic));
+            long deadline = System.currentTimeMillis() + 30_000;
+            while (System.currentTimeMillis() < deadline && found.isEmpty()) {
+                for (ConsumerRecord<String, String> r : consumer.poll(Duration.ofMillis(500))) {
+                    if (value.equals(r.value())) {
+                        found.add(r);
+                    }
+                }
+            }
+        }
+        return found;
+    }
+}

@@ -1,0 +1,6 @@
+# Matches infra/docker-compose.yml (paywatch-postgres, database notification_db)
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/notification_db
+    username: ${DB_USER:paywatch}
+    password: ${DB_PASSWORD:paywatch}

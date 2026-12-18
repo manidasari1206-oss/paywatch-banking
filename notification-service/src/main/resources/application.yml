@@ -1,0 +1,54 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: notification-service
+  jackson:
+    default-property-inclusion: non_null
+  flyway:
+    enabled: true
+  kafka:
+    # EXTERNAL listener of paywatch-kafka (infra/docker-compose.yml)
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: notification-service
+      enable-auto-commit: false          # we commit ourselves, only after the database commit
+      auto-offset-reset: earliest        # a brand-new group starts from the beginning of the topic
+    listener:
+      ack-mode: manual_immediate         # offset is committed the moment we call ack.acknowledge()
+    producer:                            # only used to publish to the dead-letter topic
+      acks: all
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 10000
+        request.timeout.ms: 5000
+        max.block.ms: 5000
+    admin:
+      operation-timeout: 5s
+      close-timeout: 2s
+      properties:
+        request.timeout.ms: 5000
+        default.api.timeout.ms: 5000
+
+notification:
+  retry:
+    max-retries: 3                       # after the first failure; then the record goes to the DLT
+    backoff-ms: 1000
+
+app:
+  # Directory of notification-service.log. Absolute on purpose: independent of the working directory.
+  log-dir: ${PAYWATCH_LOG_DIR:C:/paywatch/logs}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html

@@ -24,5 +24,6 @@
 
   <modules>
     <module>banking-service</module>
+    <module>notification-service</module>
   </modules>
 </project>
