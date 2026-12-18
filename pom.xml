@@ -25,5 +25,6 @@
   <modules>
     <module>banking-service</module>
     <module>notification-service</module>
+    <module>reconciliation-service</module>
   </modules>
 </project>

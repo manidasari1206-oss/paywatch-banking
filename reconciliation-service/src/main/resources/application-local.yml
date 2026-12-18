@@ -1,0 +1,10 @@
+# Matches infra/docker-compose.yml (paywatch-postgres, database recon_db from infra/init-databases.sql)
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/recon_db
+    username: ${DB_USER:paywatch}
+    password: ${DB_PASSWORD:paywatch}
+
+recon:
+  grace-seconds: 20                      # short, so a hand test does not wait two minutes
+  min-transfer-id: 10                    # transfers made before Step 2B (the outbox) never had an event
