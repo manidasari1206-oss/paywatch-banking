@@ -108,3 +108,86 @@ Check the file without starting anything: `docker run --rm --entrypoint promtool
 - A stopped service has no data, not zeros: its graphs stop, and `ServiceDown` fires.
 - `records_lag_max` only has a value after the consumer has fetched at least once.
 - Grafana and Prometheus passwords/ports are for a local learning setup only.
+
+---
+
+# Logs: Loki + Grafana Alloy (Step 4B)
+
+No business code or logging configuration changed: Alloy only reads the files the services already write.
+
+```
+services --write--> C:\paywatch\logs\*.log --(read-only mount)--> Alloy :12345 --push--> Loki :3100 <-- Grafana :3000
+```
+
+Start: `cd C:\paywatch\infra`, then `docker compose up -d loki alloy` and `docker compose restart grafana` (Grafana loads a new datasource only at startup).
+
+| What | URL |
+|---|---|
+| Dashboard | http://localhost:3000/d/paywatch-logs |
+| Free-form search | http://localhost:3000/explore (pick datasource Loki) |
+| Alloy pipeline (debugging) | http://localhost:12345 |
+| Loki readiness | http://localhost:3100/ready |
+
+## Log line formats
+
+| File | Format |
+|---|---|
+| `banking-service.log` | `yyyy-MM-dd HH:mm:ss.SSS LEVEL [correlationId] logger - message` |
+| `notification-service.log` | same, plus `[eventId]` after the correlationId |
+| `reconciliation-service.log` | same as notification, plus `[run=runId]` |
+| `transactions.log` | one JSON object per line: `ts`, `event`, `correlationId`, `from`, `to`, `amount`, `status`... (no level) |
+
+Timestamps are UTC. There is **no thread name** in any pattern. Business messages are `event=NAME key=value ...`. Stack traces follow their line and are joined to it by Alloy.
+
+## Labels
+
+Only `service` (file name without `.log`: `banking-service`, `notification-service`, `reconciliation-service`, `transactions`) and `level` (not set for `transactions`). correlationId, eventId, account and transfer ids are **never** labels (every value would create a new stream); they are filtered or extracted at query time.
+
+## Searching one correlationId
+
+Dashboard: type it in the **correlationId** box. Explore:
+
+```
+{service=~".+"} |= "PUT-THE-ID-HERE"
+```
+
+Extracting fields at query time:
+
+```
+{service=~".+-service"} | regexp "event=(?P<event>[A-Z_]+)" | event="EVENT_DEAD_LETTERED"
+{service="banking-service"} | logfmt | transferId="42"
+{service="transactions"} | json | status="REJECTED"
+```
+
+One transfer keeps one correlationId through banking (HTTP request, outbox publish), notification and reconciliation (Kafka header). Reconciliation **runs** use their own id, `recon-run-N`, which also appears in banking's HTTP_REQUEST lines.
+
+## Dashboard "PayWatch Logs": LogQL per panel
+
+| Panel | LogQL |
+|---|---|
+| Lines for correlationId | `{service=~".+"} \|= "$correlationId"` |
+| Errors and warnings per service | `sum by (service, level) (count_over_time({level=~"WARN\|ERROR"} [$__auto]))` |
+| Errors and warnings (lines) | `{level=~"WARN\|ERROR"}` |
+| Lines per event=NAME | `sum by (event) (count_over_time({service=~".+-service"} \|= "event=" \| regexp "event=(?P<event>[A-Z_]+)" [$__auto]))` |
+| Failures | `{service=~".+-service"} \|~ "event=(EVENT_DEAD_LETTERED\|RECON_RUN_FAILED\|OUTBOX_PUBLISH_FAILED\|OUTBOX_PUBLISHER_ERROR\|OUTBOX_PUBLISHER_BACKOFF)"` |
+
+(The `\|` is only Markdown escaping; type `|`.)
+
+## Lines without a correlationId (`[-]`)
+
+- Startup and framework lines (Spring, Hibernate, Hikari, Tomcat, Kafka listener/producer threads, Redis reconnect, including `LoggingProducerListener` errors while Kafka is down). No request is involved.
+- banking `OutboxPublisher`: `OUTBOX_PUBLISHER_ERROR` and `OUTBOX_PUBLISHER_BACKOFF` (scheduled job). `OUTBOX_PUBLISHED` / `OUTBOX_PUBLISH_FAILED` do carry the event's id.
+- reconciliation `ScheduledReconciliation` `RECON_RUN_FAILED` when the run could not even start (database down), and `InterruptedRunCleaner` at startup.
+- Consumer lines (`EVENT_RECEIVED`, `EVENT_DEAD_LETTERED`...) when the Kafka message has no `correlationId` header, for example a hand-made bad message.
+
+## Where the files are
+
+- **banking-service uses a relative `logs` folder**, so its files land under the folder it was started from. `mvn spring-boot:run -pl banking-service` starts it in `banking-service\`, so the files go to `C:\paywatch\banking-service\logs`, which Alloy does **not** read. Start it with `-Dspring-boot.run.workingDirectory=C:/paywatch` to write to `C:\paywatch\logs`.
+- notification and reconciliation always write to `C:/paywatch/logs`.
+- Automated tests write into the same folders, so test lines appear in Loki after `mvn test`.
+
+## Limits worth knowing
+
+- Retention is 7 days; older lines in the files are dropped by Alloy.
+- Rotated `*.log.gz` files are not read.
+- New lines appear within seconds. On the very first start, lines that are already old take about 2 to 3 minutes to show (until Loki flushes them).

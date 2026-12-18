@@ -93,7 +93,32 @@ services:
     depends_on:
       - prometheus
 
+  loki:
+    image: grafana/loki:3.3.2
+    container_name: paywatch-loki
+    command: ["-config.file=/etc/loki/loki-config.yml"]
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - paywatch-loki-data:/loki
+
+  alloy:
+    image: grafana/alloy:v1.5.1
+    container_name: paywatch-alloy
+    command: ["run", "--server.http.listen-addr=0.0.0.0:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    ports:
+      - "12345:12345"                          # Alloy's own UI, for debugging the pipeline
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - ../logs:/var/log/paywatch:ro           # C:\paywatch\logs, read-only
+      - paywatch-alloy-data:/var/lib/alloy/data   # read positions, so a restart does not send lines twice
+    depends_on:
+      - loki
+
 volumes:
   paywatch-pgdata:
   paywatch-prometheus-data:
   paywatch-grafana-data:
+  paywatch-loki-data:
+  paywatch-alloy-data:

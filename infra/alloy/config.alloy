@@ -1,0 +1,87 @@
+// Tails the PayWatch log files (C:\paywatch\logs, mounted read-only) and ships them to Loki.
+// Only two labels: service (from the file name) and level. Ids (correlationId, eventId, account, transfer id)
+// stay inside the line and are extracted at query time.
+
+local.file_match "paywatch" {
+  // *.log only: rotated files are *.log.gz and are not matched
+  path_targets = [{"__path__" = "/var/log/paywatch/*.log"}]
+}
+
+discovery.relabel "paywatch" {
+  targets = local.file_match.paywatch.targets
+
+  rule {
+    source_labels = ["__path__"]
+    regex         = "/var/log/paywatch/(.+)\\.log"
+    target_label  = "service"
+  }
+}
+
+loki.source.file "paywatch" {
+  targets    = discovery.relabel.paywatch.output
+  forward_to = [loki.process.paywatch.receiver]
+
+  // Changes made on the Windows side do not raise file events inside the container, so poll
+  file_watch {
+    min_poll_frequency = "250ms"
+    max_poll_frequency = "1s"
+  }
+}
+
+loki.process "paywatch" {
+  forward_to = [loki.write.loki.receiver]
+
+  // Stack traces belong to the line above them: a new entry starts with a date or with "{" (transactions.log)
+  stage.multiline {
+    firstline     = "^(\\d{4}-\\d{2}-\\d{2} |\\{)"
+    max_wait_time = "3s"
+    max_lines     = 500
+  }
+
+  // Application logs: "2026-12-14 12:19:53.560 INFO  [...] logger - message", timestamps are UTC
+  stage.match {
+    selector = "{service=~\".+-service\"}"
+
+    stage.regex {
+      expression = "^(?P<ts>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}) (?P<level>[A-Z]+)"
+    }
+    stage.timestamp {
+      source   = "ts"
+      format   = "2006-01-02 15:04:05.000"
+      location = "UTC"
+    }
+    stage.labels {
+      values = {"level" = ""}
+    }
+  }
+
+  // transactions.log is one JSON object per line and has no level, so it gets no level label
+  stage.match {
+    selector = "{service=\"transactions\"}"
+
+    stage.json {
+      expressions = {"ts" = "ts"}
+    }
+    stage.timestamp {
+      source = "ts"
+      format = "RFC3339Nano"
+    }
+  }
+
+  // Loki would reject lines older than its 7-day window anyway; drop them here without error noise
+  stage.drop {
+    older_than          = "168h"
+    drop_counter_reason = "older_than_retention"
+  }
+
+  // loki.source.file adds "filename"; "service" already says the same thing
+  stage.label_drop {
+    values = ["filename"]
+  }
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
