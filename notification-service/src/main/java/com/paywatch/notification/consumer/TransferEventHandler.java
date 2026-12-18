@@ -3,6 +3,7 @@ package com.paywatch.notification.consumer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.paywatch.notification.domain.Notification;
+import com.paywatch.notification.domain.NotificationStatus;
 import com.paywatch.notification.domain.TransferCompletedEvent;
 import com.paywatch.notification.exception.InvalidEventException;
 import com.paywatch.notification.service.NotificationProcessor;
@@ -49,10 +50,17 @@ public class TransferEventHandler {
             log.info("event=DUPLICATE_EVENT_SKIPPED eventId={} transferId={}", event.eventId(), event.transferId());
             return false;
         }
-        for (Notification n : result.saved()) {
-            // "Sending" is simulated: the log line below is the notification
-            log.info("event=NOTIFICATION_SAVED notificationId={} eventId={} recipient={} type={} channel={} status={} message=\"{}\"",
-                    n.id(), n.eventId(), n.recipientAccount(), n.type(), n.channel(), n.status(), n.message());
+        for (NotificationProcessor.Saved s : result.saved()) {
+            Notification n = s.notification();
+            if (n.status() == NotificationStatus.SUPPRESSED) {
+                // Over the limit: recorded, not sent. Not an error, so no retry and no dead-letter.
+                log.info("event=NOTIFICATION_SUPPRESSED notificationId={} eventId={} account={} type={} count={} limit={}",
+                        n.id(), n.eventId(), n.recipientAccount(), n.type(), s.decision().count(), s.decision().limit());
+            } else {
+                // "Sending" is simulated: the log line below is the notification
+                log.info("event=NOTIFICATION_SAVED notificationId={} eventId={} recipient={} type={} channel={} status={} message=\"{}\"",
+                        n.id(), n.eventId(), n.recipientAccount(), n.type(), n.channel(), n.status(), n.message());
+            }
         }
         processedCounter.increment();
         return true;

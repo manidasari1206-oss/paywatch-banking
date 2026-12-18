@@ -5,7 +5,9 @@ import com.paywatch.notification.consumer.TransferCompletedListener;
 import com.paywatch.notification.consumer.TransferEventHandler;
 import com.paywatch.notification.consumer.Topics;
 import com.paywatch.notification.domain.Notification;
+import com.paywatch.notification.domain.NotificationStatus;
 import com.paywatch.notification.domain.NotificationType;
+import com.paywatch.notification.ratelimit.NotificationRateLimiter;
 import com.paywatch.notification.repository.NotificationRepository;
 import com.paywatch.notification.repository.ProcessedEventRepository;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -20,11 +22,18 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -32,11 +41,17 @@ import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.kafka.KafkaContainer;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -59,14 +74,51 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
 class NotificationServiceIntegrationTest {
 
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16");
     static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:3.8.0");
+    static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7").withExposedPorts(6379);
 
     static {
         POSTGRES.start();
         KAFKA.start();
+        REDIS.start();
+    }
+
+    /** A clock the tests can pin to a given minute and move forward; null = real time. */
+    static class MutableClock extends Clock {
+        private volatile Instant fixed;
+
+        void set(Instant instant) {
+            fixed = instant;
+        }
+
+        @Override
+        public Instant instant() {
+            Instant f = fixed;
+            return f != null ? f : Instant.now();
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+    }
+
+    @TestConfiguration
+    static class TestClockConfig {
+        @Bean
+        @Primary
+        MutableClock testClock() {
+            return new MutableClock();
+        }
     }
 
     @DynamicPropertySource
@@ -76,6 +128,9 @@ class NotificationServiceIntegrationTest {
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
         registry.add("notification.retry.backoff-ms", () -> "300");   // same 3 retries, just faster than 1 s
+        registry.add("spring.data.redis.host", REDIS::getHost);
+        registry.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
+        registry.add("notification.rate-limit.max-per-minute", () -> "3");
     }
 
     @Autowired
@@ -94,12 +149,17 @@ class NotificationServiceIntegrationTest {
     ObjectMapper json;
     @Value("${spring.kafka.consumer.group-id}")
     String groupId;
+    @Autowired
+    MutableClock clock;
+    @Autowired
+    StringRedisTemplate redis;
     @SpyBean
     TransferEventHandler handler;   // real behaviour unless a test stubs it
 
     @AfterEach
-    void resetSpy() {
+    void reset() {
         Mockito.reset(handler);
+        clock.set(null);
     }
 
     // (a)
@@ -120,7 +180,7 @@ class NotificationServiceIntegrationTest {
         assertThat(debit.message()).contains("12.34 USD").contains(to);
         assertThat(credit.message()).contains("12.34 USD").contains(from);
         assertThat(saved).allSatisfy(n -> {
-            assertThat(n.status()).isEqualTo("SENT");
+            assertThat(n.status()).isEqualTo(NotificationStatus.SENT);
             assertThat(n.channel()).isEqualTo("LOG");
         });
         awaitNoLag();   // and the offset was committed after the DB commit
@@ -212,6 +272,120 @@ class NotificationServiceIntegrationTest {
         awaitNoLag();                                                        // the 2nd delivery was acked
     }
 
+    // ---- Step 2D: rate limiting (limit 3 per account per minute in these tests) ----
+
+    // (a) + (b)
+    @Test
+    void fiveEventsInOneMinuteGiveThreeSentAndTwoSuppressedAndOtherAccountsAreUnaffected() throws Exception {
+        pinToMinute();
+        String busy = account(), other = account();
+        List<UUID> events = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            UUID id = UUID.randomUUID();
+            events.add(id);
+            publish(busy, id, busy, account(), "1.00");   // same key: processed in this order
+        }
+        UUID otherEvent = UUID.randomUUID();
+        publish(other, otherEvent, other, account(), "1.00");
+        for (UUID id : events) {
+            awaitProcessed(id);
+        }
+        awaitProcessed(otherEvent);
+
+        List<NotificationStatus> busyDebits = events.stream().map(id -> debitOf(id).status()).toList();
+        assertThat(busyDebits).containsExactly(NotificationStatus.SENT, NotificationStatus.SENT, NotificationStatus.SENT,
+                NotificationStatus.SUPPRESSED, NotificationStatus.SUPPRESSED);
+        // (b) the other account has its own counter
+        assertThat(debitOf(otherEvent).status()).isEqualTo(NotificationStatus.SENT);
+        // each receiving account got only one alert, so every credit is SENT
+        assertThat(events).allSatisfy(id -> assertThat(creditOf(id).status()).isEqualTo(NotificationStatus.SENT));
+        assertThat(statusesViaApi(busy, "SUPPRESSED")).hasSize(2);
+        assertThat(statusesViaApi(busy, "SENT")).hasSize(3);
+    }
+
+    // (c)
+    @Test
+    void afterTheWindowPassesTheAccountCanSendAgain() throws Exception {
+        Instant minute = pinToMinute();
+        String from = account();
+        List<UUID> first = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            UUID id = UUID.randomUUID();
+            first.add(id);
+            publish(from, id, from, account(), "1.00");
+            awaitProcessed(id);
+        }
+        assertThat(debitOf(first.get(3)).status()).isEqualTo(NotificationStatus.SUPPRESSED);
+
+        clock.set(minute.plusSeconds(60));   // next minute = new window, new key
+        UUID later = UUID.randomUUID();
+        publish(from, later, from, account(), "1.00");
+        awaitProcessed(later);
+
+        assertThat(debitOf(later).status()).isEqualTo(NotificationStatus.SENT);
+    }
+
+    // (d)
+    @Test
+    void whenRedisIsDownAlertsAreSentAndAWarningIsLogged(CapturedOutput output) throws Exception {
+        String from = account(), to = account();
+        UUID eventId = UUID.randomUUID();
+        var docker = DockerClientFactory.instance().client();
+        docker.pauseContainerCmd(REDIS.getContainerId()).exec();
+        try {
+            publish(from, eventId, from, to, "3.00");
+            awaitProcessed(eventId);
+        } finally {
+            docker.unpauseContainerCmd(REDIS.getContainerId()).exec();
+        }
+
+        assertThat(notifications.findByEvent(eventId)).hasSize(2)
+                .allSatisfy(n -> assertThat(n.status()).isEqualTo(NotificationStatus.SENT));
+        assertThat(output.getOut()).contains("event=RATE_LIMIT_REDIS_UNAVAILABLE account=" + from);
+        verify(handler, times(1)).handle(eq(eventId.toString()), any());   // no retry: nothing failed
+        awaitNoLag();
+    }
+
+    // (e)
+    @Test
+    void aDuplicateEventDoesNotConsumeQuota() throws Exception {
+        Instant minute = pinToMinute();
+        String from = account();
+        UUID eventId = UUID.randomUUID();
+        double duplicatesBefore = duplicates();
+
+        publish(from, eventId, from, account(), "4.00");
+        publish(from, eventId, from, account(), "4.00");
+        publish(from, eventId, from, account(), "4.00");
+        await().atMost(Duration.ofSeconds(30)).until(() -> duplicates() >= duplicatesBefore + 2);
+
+        String key = NotificationRateLimiter.key(from, minute.getEpochSecond() / 60);
+        assertThat(redis.opsForValue().get(key)).isEqualTo("1");   // counted once, not three times
+        assertThat(redis.getExpire(key)).isBetween(1L, 60L);
+    }
+
+    // (f)
+    @Test
+    void suppressedEventsAreStillAckedAndRecordedAsProcessed() throws Exception {
+        pinToMinute();
+        String from = account();
+        List<UUID> events = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            UUID id = UUID.randomUUID();
+            events.add(id);
+            publish(from, id, from, account(), "1.00");
+        }
+        for (UUID id : events) {
+            awaitProcessed(id);
+        }
+        UUID suppressed = events.get(3);
+
+        assertThat(debitOf(suppressed).status()).isEqualTo(NotificationStatus.SUPPRESSED);
+        assertThat(processedEvents.exists(suppressed)).isTrue();
+        verify(handler, times(1)).handle(eq(suppressed.toString()), any());   // no retry, so no dead-letter either
+        awaitNoLag();                                                          // offset committed
+    }
+
     @Test
     void apiListsNotificationsNewestFirst() throws Exception {
         String from = account(), to = account();
@@ -231,10 +405,38 @@ class NotificationServiceIntegrationTest {
         assertThat(list.get(0).get("type").asText()).isEqualTo("DEBIT");
         assertThat(mvc.perform(get("/api/v1/notifications").param("account", "bad account!"))
                 .andReturn().getResponse().getStatus()).isEqualTo(400);
+        assertThat(list.get(0).get("status").asText()).isEqualTo("SENT");
+        assertThat(mvc.perform(get("/api/v1/notifications").param("account", from).param("status", "NOPE"))
+                .andReturn().getResponse().getStatus()).isEqualTo(400);
         assertThat(mvc.perform(get("/actuator/health")).andReturn().getResponse().getStatus()).isEqualTo(200);
     }
 
     // ---- helpers ----
+
+    /** Pins the clock to the start of a minute, so a test cannot straddle two rate-limit windows. */
+    private Instant pinToMinute() {
+        long minute = Instant.now().getEpochSecond() / 60 + ThreadLocalRandom.current().nextInt(1_000, 1_000_000);
+        Instant start = Instant.ofEpochSecond(minute * 60 + 5);
+        clock.set(start);
+        return start;
+    }
+
+    private Notification debitOf(UUID eventId) {
+        return notifications.findByEvent(eventId).stream().filter(n -> n.type() == NotificationType.DEBIT).findFirst().orElseThrow();
+    }
+
+    private Notification creditOf(UUID eventId) {
+        return notifications.findByEvent(eventId).stream().filter(n -> n.type() == NotificationType.CREDIT).findFirst().orElseThrow();
+    }
+
+    private List<String> statusesViaApi(String account, String status) throws Exception {
+        String body = mvc.perform(get("/api/v1/notifications").param("account", account).param("status", status))
+                .andReturn().getResponse().getContentAsString();
+        List<String> statuses = new ArrayList<>();
+        json.readTree(body).forEach(n -> statuses.add(n.get("status").asText()));
+        assertThat(statuses).containsOnly(status);
+        return statuses;
+    }
 
     private static String account() {
         return "ACC-" + ThreadLocalRandom.current().nextInt(10_000_000, 99_999_999);

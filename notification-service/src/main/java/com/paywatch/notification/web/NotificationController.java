@@ -1,5 +1,6 @@
 package com.paywatch.notification.web;
 
+import com.paywatch.notification.domain.NotificationStatus;
 import com.paywatch.notification.dto.NotificationResponse;
 import com.paywatch.notification.service.NotificationQueryService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -21,11 +22,12 @@ public class NotificationController {
         this.notifications = notifications;
     }
 
-    @Operation(summary = "Notifications for one account, newest first")
+    @Operation(summary = "Notifications for one account, newest first; optional status filter (SENT or SUPPRESSED)")
     @GetMapping
     public List<NotificationResponse> list(
             @RequestParam @Pattern(regexp = "[A-Za-z0-9-]{1,20}") String account,
+            @RequestParam(required = false) NotificationStatus status,
             @RequestParam(defaultValue = "50") int limit) {
-        return notifications.forAccount(account, limit).stream().map(NotificationResponse::from).toList();
+        return notifications.forAccount(account, status, limit).stream().map(NotificationResponse::from).toList();
     }
 }

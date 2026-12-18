@@ -1,6 +1,7 @@
 package com.paywatch.notification.repository;
 
 import com.paywatch.notification.domain.Notification;
+import com.paywatch.notification.domain.NotificationStatus;
 import com.paywatch.notification.domain.NotificationType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -18,7 +19,7 @@ public class NotificationRepository {
             rs.getString("recipient_account"),
             NotificationType.valueOf(rs.getString("type")),
             rs.getString("message"),
-            rs.getString("status"),
+            NotificationStatus.valueOf(rs.getString("status")),
             rs.getString("channel"),
             rs.getTimestamp("created_at").toInstant());
 
@@ -28,23 +29,34 @@ public class NotificationRepository {
         this.jdbc = jdbc;
     }
 
-    /** Status SENT and channel LOG: sending is simulated by a log line, see TransferEventHandler. */
-    public Notification insert(UUID eventId, String recipientAccount, NotificationType type, String message) {
+    /** Channel LOG: sending is simulated by a log line, see TransferEventHandler. */
+    public Notification insert(UUID eventId, String recipientAccount, NotificationType type, String message,
+                               NotificationStatus status) {
         return jdbc.queryForObject("""
                 INSERT INTO notifications (event_id, recipient_account, type, message, status, channel)
-                VALUES (?, ?, ?, ?, 'SENT', 'LOG')
+                VALUES (?, ?, ?, ?, ?, 'LOG')
                 RETURNING id, event_id, recipient_account, type, message, status, channel, created_at
-                """, MAPPER, eventId, recipientAccount, type.name(), message);
+                """, MAPPER, eventId, recipientAccount, type.name(), message, status.name());
     }
 
-    public List<Notification> findByAccount(String account, int limit) {
+    /** status null = all statuses. */
+    public List<Notification> findByAccount(String account, NotificationStatus status, int limit) {
+        if (status == null) {
+            return jdbc.query("""
+                    SELECT id, event_id, recipient_account, type, message, status, channel, created_at
+                      FROM notifications
+                     WHERE recipient_account = ?
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?
+                    """, MAPPER, account, limit);
+        }
         return jdbc.query("""
                 SELECT id, event_id, recipient_account, type, message, status, channel, created_at
                   FROM notifications
-                 WHERE recipient_account = ?
+                 WHERE recipient_account = ? AND status = ?
                  ORDER BY created_at DESC, id DESC
                  LIMIT ?
-                """, MAPPER, account, limit);
+                """, MAPPER, account, status.name(), limit);
     }
 
     public List<Notification> findByEvent(UUID eventId) {

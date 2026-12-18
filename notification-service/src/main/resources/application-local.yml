@@ -4,3 +4,7 @@ spring:
     url: jdbc:postgresql://localhost:5432/notification_db
     username: ${DB_USER:paywatch}
     password: ${DB_PASSWORD:paywatch}
+
+notification:
+  rate-limit:
+    max-per-minute: 3                    # low on purpose: easy to see SUPPRESSED by hand

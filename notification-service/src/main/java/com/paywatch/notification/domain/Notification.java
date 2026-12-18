@@ -4,5 +4,5 @@ import java.time.Instant;
 import java.util.UUID;
 
 public record Notification(Long id, UUID eventId, String recipientAccount, NotificationType type,
-                           String message, String status, String channel, Instant createdAt) {
+                           String message, NotificationStatus status, String channel, Instant createdAt) {
 }

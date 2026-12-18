@@ -1,6 +1,7 @@
 package com.paywatch.notification.service;
 
 import com.paywatch.notification.domain.Notification;
+import com.paywatch.notification.domain.NotificationStatus;
 import com.paywatch.notification.repository.NotificationRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,7 +20,7 @@ public class NotificationQueryService {
     }
 
     @Transactional(readOnly = true)
-    public List<Notification> forAccount(String account, int limit) {
-        return notifications.findByAccount(account, Math.min(Math.max(limit, 1), MAX_LIMIT));
+    public List<Notification> forAccount(String account, NotificationStatus status, int limit) {
+        return notifications.findByAccount(account, status, Math.min(Math.max(limit, 1), MAX_LIMIT));
     }
 }

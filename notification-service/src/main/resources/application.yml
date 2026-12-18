@@ -8,6 +8,12 @@ spring:
     default-property-inclusion: non_null
   flyway:
     enabled: true
+  data:
+    redis:                               # paywatch-redis, used only for rate limiting
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 500ms                     # fail fast: Redis must never stall message processing
+      connect-timeout: 500ms
   kafka:
     # EXTERNAL listener of paywatch-kafka (infra/docker-compose.yml)
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -35,12 +41,17 @@ notification:
   retry:
     max-retries: 3                       # after the first failure; then the record goes to the DLT
     backoff-ms: 1000
+  rate-limit:
+    max-per-minute: 5                    # alerts per recipient account per minute; more are saved as SUPPRESSED
 
 app:
   # Directory of notification-service.log. Absolute on purpose: independent of the working directory.
   log-dir: ${PAYWATCH_LOG_DIR:C:/paywatch/logs}
 
 management:
+  health:
+    redis:
+      enabled: false                     # the service runs fine without Redis (fail open), so it must not report DOWN
   endpoints:
     web:
       exposure:
